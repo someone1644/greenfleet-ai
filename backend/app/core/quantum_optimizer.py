@@ -235,13 +235,17 @@ class QuantumInspiredOptimizer:
                     cost[i, j] = 1e9  # no fuel/CO2 prediction for this pair: unpriceable
                     continue
 
-                # Risk-aware fuel consumption: F_risk = F_hat + lambda * (F_high - F_hat)
-                if pred.risk_adjusted_fuel_l is not None:
-                    effective_fuel = pred.risk_adjusted_fuel_l
-                elif pred.uncertainty_l is not None:
-                    effective_fuel = pred.predicted_fuel_l + (self.config.risk_aversion_lambda * pred.uncertainty_l)
+                # Risk-aware fuel consumption: F_risk = F_hat + lambda * (F_high - F_hat).
+                # The optimizer's own lambda wins: a precomputed
+                # risk_adjusted_fuel_l may have been made with a different
+                # lambda, which silently ignored the configured setting.
+                lam = self.config.risk_aversion_lambda
+                if pred.uncertainty_l is not None:
+                    effective_fuel = pred.predicted_fuel_l + lam * pred.uncertainty_l
                 elif pred.fuel_upper_l is not None:
-                    effective_fuel = pred.predicted_fuel_l + (self.config.risk_aversion_lambda * (pred.fuel_upper_l - pred.predicted_fuel_l))
+                    effective_fuel = pred.predicted_fuel_l + lam * (pred.fuel_upper_l - pred.predicted_fuel_l)
+                elif pred.risk_adjusted_fuel_l is not None:
+                    effective_fuel = pred.risk_adjusted_fuel_l
                 else:
                     effective_fuel = pred.predicted_fuel_l
 
@@ -744,7 +748,7 @@ class QuantumInspiredOptimizer:
             pred = self._prediction_lookup.get((vehicle.vehicle_id, route.route_id))
             
             risk_fuel = pred.risk_adjusted_fuel_l if pred else None
-            if pred and risk_fuel is None and pred.uncertainty_l is not None:
+            if pred and pred.uncertainty_l is not None:
                 risk_fuel = round(pred.predicted_fuel_l + (self.config.risk_aversion_lambda * pred.uncertainty_l), 2)
 
             pairs.append({

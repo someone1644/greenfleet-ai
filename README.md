@@ -24,7 +24,7 @@ GreenFleet AI is a prototype fleet-dispatch tool. Given a set of delivery vehicl
 
 ### How the comparison works
 
-The baseline is a deliberately simple dispatcher: it takes routes in order and gives each one the first free vehicle that is big enough. Both the baseline and the optimized plan are scored with exactly the same fuel predictions, so any saving shown comes only from choosing vehicles more sensibly. On the default data, the normal scenario saves about 24 L of fuel and 114 kg of CO₂; the peak scenario saves less.
+The baseline is a deliberately simple dispatcher: it takes routes in order and gives each one the first free vehicle that is big enough. Both the baseline and the optimized plan are scored with exactly the same fuel predictions, so any saving shown comes only from choosing vehicles more sensibly. On the default data, the normal scenario saves about 24 L of fuel and 106 kg of CO₂; the peak scenario saves less.
 
 The optimizer weighs CO₂ as well as fuel, so on some route sets it will use slightly more fuel in exchange for lower emissions. The app shows the change either way, including when a figure goes up.
 
@@ -85,7 +85,7 @@ python -m venv venv
 # macOS / Linux
 source venv/bin/activate
 
-pip install -r requirements.txt -r backend/requirements.txt -r ml_engine/requirements.txt sqlalchemy
+pip install -r requirements.txt -r backend/requirements.txt -r ml_engine/requirements.txt
 
 uvicorn backend.app.main:app --port 8000 --reload
 ```
@@ -104,7 +104,7 @@ npm install
 npm run dev
 ```
 
-Open <http://localhost:5173>. The frontend expects the backend at `http://localhost:8000`; set `VITE_API_URL` to point it somewhere else.
+Open <http://localhost:5173>. The frontend expects the backend at `http://localhost:8000`; set `VITE_API_URL` to point it somewhere else. The backend only accepts browser requests from the local dev servers; if you serve the frontend from another address, list it in `GREENFLEET_CORS_ORIGINS` (comma-separated).
 
 ### Trying it out
 

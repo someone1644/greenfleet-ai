@@ -91,10 +91,9 @@ def run_simulation(request: SimulationRunRequest):
             fuel += fuel_l
             co2 += pred.estimated_co2_kg if pred else 0.0
             dist += route_lookup[r_id].distance_km if r_id in route_lookup else 0.0
-            price = settings.FUEL_PRICES_PER_LITRE.get(
-                veh.fuel_type if veh else "Default", settings.FUEL_PRICES_PER_LITRE["Default"]
+            cost += fuel_l * simulation_engine.fuel_pricing.get_price_for_fuel(
+                veh.fuel_type if veh else "Default"
             )
-            cost += fuel_l * price
         return MetricReport(
             total_fuel_l=round(fuel, 2),
             total_co2_kg=round(co2, 2),

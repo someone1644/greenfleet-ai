@@ -20,7 +20,7 @@ class VehicleModel(BaseModel):
     
     # Optional operational metadata
     current_location: Optional[str] = Field(default="Depot Central", description="Current physical location / base")
-    operating_cost_per_km: Optional[float] = Field(default=None, description="Operating cost per km ($/km)")
+    operating_cost_per_km: Optional[float] = Field(default=None, description="Non-fuel operating cost per km (INR/km)")
     fuel_efficiency_kmpl: Optional[float] = Field(default=None, description="Nominal fuel efficiency in km/L")
 
     model_config = {

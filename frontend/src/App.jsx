@@ -24,7 +24,7 @@ import api from './services/api.js'
 const CO2_FACTORS_BY_FUEL = {
   Diesel: 2.68,
   Petrol: 2.31,
-  Hybrid: 1.85, // DEFRA hybrid conversion factor
+  Hybrid: 2.31, // burns petrol; its saving is in the fuel prediction
   CNG: 1.95,
   Electric: 0.45,
   EV: 0.45,

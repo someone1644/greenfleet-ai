@@ -10,7 +10,7 @@ except ImportError:
 
 
 class Settings(BaseSettings):
-    PROJECT_NAME: str = "GreenFlow AI"
+    PROJECT_NAME: str = "GreenFleet AI"
     VERSION: str = "1.0.0"
     API_V1_STR: str = "/api"
     
@@ -21,7 +21,10 @@ class Settings(BaseSettings):
     EMISSION_FACTORS_KG_CO2_PER_LITRE: Dict[str, float] = {
         "Diesel": 2.68,
         "Petrol": 2.31,
-        "Hybrid": 1.85,
+        # A hybrid burns petrol: its saving is lower consumption (already in
+        # the fuel prediction), not cleaner fuel. Using a lower factor here
+        # counted the benefit twice.
+        "Hybrid": 2.31,
         "CNG": 1.95,
         "Electric": 0.45,
         "Default": 2.65,
@@ -42,14 +45,17 @@ class Settings(BaseSettings):
     DEFAULT_SHIFT_CARBON_BUDGET_KG: float = 1500.0      # 1,500 kg CO2 shift quota
     DEFAULT_RISK_AVERSION_LAMBDA: float = 0.50          # Moderate risk aversion lambda
     
-    # Baseline Operating Cost per KM ($/km by vehicle category)
+    # Non-fuel operating cost per km in INR (driver time, maintenance, tyres)
+    # by vehicle category. These are planning assumptions, not measured costs.
+    # They were previously dollar-sized values (0.45-2.10) added to rupee fuel
+    # costs, so distance barely affected operating cost.
     VEHICLE_TYPE_BASE_COST_PER_KM: Dict[str, float] = {
-        "Van": 0.45,
-        "Light Commercial": 0.75,
-        "Truck": 1.25,
-        "Semi-Trailer": 2.10,
-        "Bus": 1.50,
-        "Default": 0.95,
+        "Van": 8.0,
+        "Light Commercial": 12.0,
+        "Truck": 18.0,
+        "Semi-Trailer": 28.0,
+        "Bus": 20.0,
+        "Default": 14.0,
     }
 
     # Inefficiency threshold: If assigned vehicle fuel consumption exceeds 1.35x minimum possible for that route

@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from . import behavior_registry
 from .config import settings
+from .costing import assignment_operating_cost
 from .optimizer import optimize_routes_detailed
 from .vehicle_profiles import get_vehicle_profile
 from .quantum_optimizer import (
@@ -204,6 +205,7 @@ def run_greenflow_optimizer(
     predictions: Optional[List[PredictionModel]] = None,
     config: Optional[OptimizationConfigModel] = None,
     method: str = "quantum_inspired",
+    fuel_pricing: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
     Runs the optimizer (Person 3 interface) with risk-adjusted fuel and dynamic carbon weight.
@@ -306,16 +308,8 @@ def run_greenflow_optimizer(
         fuel_val = float(item.get("predicted_fuel_l") or (pred.predicted_fuel_l if pred else 0.0))
         co2_val = float(pred.estimated_co2_kg if pred else (fuel_val * 2.68))
         
-        # Calculate cost
-        fuel_price = settings.FUEL_PRICES_PER_LITRE.get(
-            veh.fuel_type if veh else "Diesel", settings.FUEL_PRICES_PER_LITRE["Default"]
-        )
-        base_km_rate = settings.VEHICLE_TYPE_BASE_COST_PER_KM.get(
-            veh.vehicle_type if veh else "Default", settings.VEHICLE_TYPE_BASE_COST_PER_KM["Default"]
-        )
-        dist = rt.distance_km if rt else 50.0
-        
-        op_cost = round((fuel_val * fuel_price) + (dist * base_km_rate), 2)
+        dist = rt.distance_km if rt else 0.0
+        op_cost = assignment_operating_cost(veh, dist, fuel_val, fuel_pricing)
         
         total_fuel += fuel_val
         total_co2 += co2_val

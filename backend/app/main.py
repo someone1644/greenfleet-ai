@@ -35,12 +35,23 @@ app = FastAPI(
 )
 
 # CORS configuration for Frontend dev servers
+# Browsers reject "*" together with credentials, and "*" lets any website
+# call the API from a visitor's browser. Allow the local dev servers by
+# default; set GREENFLEET_CORS_ORIGINS (comma-separated) for other hosts.
+_cors_origins = [
+    o.strip()
+    for o in os.environ.get(
+        "GREENFLEET_CORS_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173",
+    ).split(",")
+    if o.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_cors_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type"],
 )
 
 # Register modular API routers
@@ -48,7 +59,6 @@ app.include_router(fleet_router, prefix="/api")
 app.include_router(prediction_router, prefix="/api")
 app.include_router(optimization_router, prefix="/api")
 app.include_router(simulation_router, prefix="/api")
-app.include_router(simulation_router, prefix="/api/simulation", tags=["Simulation Engine"])
 app.include_router(benchmark_router, prefix="/api")
 app.include_router(forecasting_router, prefix="/api")
 app.include_router(scoring_router, prefix="/api")
@@ -87,8 +97,13 @@ def get_carbon_budget_direct():
 
 @app.get("/api/assignments/{vehicle_id}/explanation", summary="Get deterministic assignment explanation")
 def get_assignment_explanation_direct(vehicle_id: str):
+    from fastapi import HTTPException
     from simulation.engine import simulation_engine
-    return simulation_engine.get_assignment_explanation(vehicle_id)
+    try:
+        return simulation_engine.get_assignment_explanation(vehicle_id)
+    except ValueError as ex:
+        # Unknown or unassigned vehicle is a 404, not a 500.
+        raise HTTPException(status_code=404, detail=str(ex))
 
 
 
