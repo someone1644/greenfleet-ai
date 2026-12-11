@@ -50,10 +50,10 @@ def solve_baseline_heuristic(
             used_vehicle_ids.add(assigned_vehicle.vehicle_id)
             pred = pred_lookup.get((assigned_vehicle.vehicle_id, route.route_id))
             
-            # Legacy uncoordinated factor (unoptimized speed profile / stop-and-go idling)
-            legacy_factor = 1.15 if assigned_vehicle.fuel_type == "Diesel" else 1.05
-            fuel_val = (pred.predicted_fuel_l * legacy_factor) if pred else 25.0
-            co2_val = (pred.estimated_co2_kg * legacy_factor) if pred else (fuel_val * 2.68)
+            # Same predictions as the optimiser, unadjusted: any saving must come
+            # from a better assignment, not from inflating the baseline.
+            fuel_val = pred.predicted_fuel_l if pred else 25.0
+            co2_val = pred.estimated_co2_kg if pred else (fuel_val * 2.68)
             
             fuel_price = settings.FUEL_PRICES_PER_LITRE.get(
                 assigned_vehicle.fuel_type, settings.FUEL_PRICES_PER_LITRE["Default"]

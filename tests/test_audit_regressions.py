@@ -40,11 +40,9 @@ def test_baseline_and_optimised_use_the_same_predictions():
     pred = {(p.vehicle_id, p.route_id): p.predicted_fuel_l for p in engine.predictions}
     for a in engine.greenflow_assignments:
         assert a.predicted_fuel_l == pytest.approx(pred[(a.vehicle_id, a.route_id)], abs=0.05)
-    # Baseline fuel must be derivable from the same prediction set (the baseline
-    # heuristic applies its own documented legacy factor on top of it).
     for a in engine.baseline_assignments:
         if a.status == "assigned":
-            assert (a.vehicle_id, a.route_id) in pred
+            assert a.predicted_fuel_l == pytest.approx(pred[(a.vehicle_id, a.route_id)], abs=0.05)
 
 
 def test_benchmark_savings_match_kpis():
