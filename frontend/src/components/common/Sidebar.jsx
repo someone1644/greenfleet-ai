@@ -15,11 +15,11 @@ export default function Sidebar({
   const isAnalyticsOpen = activeTab === 'analytics'
 
   const analyticsCategories = [
-    { key: 'planned_vs_actual', label: 'Planned vs. Actual' },
+    { key: 'vehicle_fuel', label: 'Fuel by Vehicle' },
     { key: 'carbon_ledger', label: 'Carbon Ledger' },
     { key: 'order_status', label: 'Order Status' },
-    { key: 'rescheduled', label: 'Rescheduled Orders' },
-    { key: 'arrival_accuracy', label: 'Arrival Accuracy' },
+    { key: 'unscheduled', label: 'Unscheduled Orders' },
+    { key: 'driver_behaviour', label: 'Driver Behaviour' },
     { key: 'plan_history', label: 'Plan History' },
   ]
 

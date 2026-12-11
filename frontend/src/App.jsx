@@ -126,7 +126,7 @@ function deriveOrders(routes) {
 export default function App() {
   const [activeTab, setActiveTab] = useState('plan')
   const [activeSubtab, setActiveSubtab] = useState('routes')
-  const [analyticsCategory, setAnalyticsCategory] = useState('planned_vs_actual')
+  const [analyticsCategory, setAnalyticsCategory] = useState('vehicle_fuel')
   const [selectedDate, setSelectedDate] = useState(() => new Date().toISOString().slice(0, 10))
   const [addOrderModalOpen, setAddOrderModalOpen] = useState(false)
   const [isRunning, setIsRunning] = useState(false)
@@ -458,8 +458,11 @@ export default function App() {
           <AnalyticsTab
             activeCategory={analyticsCategory}
             vehicles={vehicles}
-            routes={currentRoutes}
             assignment={assignment}
+            baselineAssignment={baselineAssignment}
+            assignmentDetails={assignmentDetails}
+            baselineDetails={baseline.details}
+            orders={orders}
             isOptimized={isOptimized}
             scenario={scenario}
           />

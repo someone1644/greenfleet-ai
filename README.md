@@ -114,7 +114,7 @@ Open <http://localhost:5173>. The frontend expects the backend at `http://localh
 4. Click **Simulate Peak Demand** for a busier day with two vehicles out of service, then run the optimizer again.
 5. **Reset** returns to the normal scenario.
 
-The Analytics tab's duration and reschedule tables are still static sample data; the carbon ledger view in that tab is live.
+The Analytics tab shows predicted fuel per vehicle, order planning status, unscheduled orders, driving scores from logged telemetry, plan history and the carbon ledger. The backend does not record real trip outcomes (actual durations, arrivals, deliveries), so there are no views for those.
 
 ---
 
