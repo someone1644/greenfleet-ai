@@ -5,7 +5,8 @@ for realistic benchmarking without quantum-inspired optimization.
 """
 
 from typing import Dict, List, Optional
-from backend.app.core.config import settings
+from backend.app.core.costing import assignment_operating_cost
+from backend.app.models.economics import FuelPricingConfig
 from backend.app.models.assignment import AssignmentModel, PredictionModel
 from backend.app.models.route import RouteModel
 from backend.app.models.vehicle import VehicleModel
@@ -15,10 +16,11 @@ def solve_baseline_heuristic(
     vehicles: List[VehicleModel],
     routes: List[RouteModel],
     predictions: List[PredictionModel],
+    fuel_pricing: Optional[FuelPricingConfig] = None,
 ) -> List[AssignmentModel]:
     """
     Computes a realistic baseline assignment using First-Fit Capacity Matching:
-    - Sorts routes by priority (highest first).
+    - Takes routes in the order given (no priority sorting).
     - Assigns the first available vehicle with sufficient capacity (max_payload_kg >= required_payload_kg).
     - Does not optimize for powertrain efficiency, traffic adaptation, or global emissions.
     """
@@ -55,13 +57,9 @@ def solve_baseline_heuristic(
             fuel_val = pred.predicted_fuel_l if pred else 25.0
             co2_val = pred.estimated_co2_kg if pred else (fuel_val * 2.68)
             
-            fuel_price = settings.FUEL_PRICES_PER_LITRE.get(
-                assigned_vehicle.fuel_type, settings.FUEL_PRICES_PER_LITRE["Default"]
+            op_cost = assignment_operating_cost(
+                assigned_vehicle, route.distance_km, fuel_val, fuel_pricing
             )
-            base_km_rate = settings.VEHICLE_TYPE_BASE_COST_PER_KM.get(
-                assigned_vehicle.vehicle_type, settings.VEHICLE_TYPE_BASE_COST_PER_KM["Default"]
-            )
-            op_cost = round((fuel_val * fuel_price) + (route.distance_km * base_km_rate), 2)
             
             assignments.append(
                 AssignmentModel(

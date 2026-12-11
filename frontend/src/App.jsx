@@ -24,7 +24,7 @@ import api from './services/api.js'
 const CO2_FACTORS_BY_FUEL = {
   Diesel: 2.68,
   Petrol: 2.31,
-  Hybrid: 1.85, // DEFRA hybrid conversion factor
+  Hybrid: 2.31, // burns petrol; its saving is in the fuel prediction
   CNG: 1.95,
   Electric: 0.45,
   EV: 0.45,
@@ -70,6 +70,7 @@ function mapAssignments(list = []) {
   const map = {}
   const details = {}
   list.forEach((a) => {
+    if (a.status !== 'assigned') return
     if (!map[a.vehicle_id]) map[a.vehicle_id] = []
     map[a.vehicle_id].push(a.route_id)
     details[`${a.vehicle_id}:${a.route_id}`] = {
@@ -125,7 +126,7 @@ function deriveOrders(routes) {
 export default function App() {
   const [activeTab, setActiveTab] = useState('plan')
   const [activeSubtab, setActiveSubtab] = useState('routes')
-  const [analyticsCategory, setAnalyticsCategory] = useState('planned_vs_actual')
+  const [analyticsCategory, setAnalyticsCategory] = useState('vehicle_fuel')
   const [selectedDate, setSelectedDate] = useState(() => new Date().toISOString().slice(0, 10))
   const [addOrderModalOpen, setAddOrderModalOpen] = useState(false)
   const [isRunning, setIsRunning] = useState(false)
@@ -163,7 +164,7 @@ export default function App() {
   const vehicles = useMemo(() => (simState?.vehicles || []).map(mapVehicle), [simState])
   const currentRoutes = useMemo(() => (simState?.routes || []).map(mapRoute), [simState])
   const scenario = mapScenario(simState?.scenario)
-  const isOptimized = (simState?.greenflow_assignments || []).length > 0
+  const isOptimized = simState?.benchmark != null && (simState?.greenflow_assignments || []).length > 0
   const benchmark = simState?.benchmark || null
 
   const baseline = useMemo(() => mapAssignments(simState?.baseline_assignments || []), [simState])
@@ -457,8 +458,11 @@ export default function App() {
           <AnalyticsTab
             activeCategory={analyticsCategory}
             vehicles={vehicles}
-            routes={currentRoutes}
             assignment={assignment}
+            baselineAssignment={baselineAssignment}
+            assignmentDetails={assignmentDetails}
+            baselineDetails={baseline.details}
+            orders={orders}
             isOptimized={isOptimized}
             scenario={scenario}
           />

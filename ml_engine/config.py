@@ -13,7 +13,7 @@ from typing import Dict, Any
 EMISSION_FACTORS_KG_CO2_PER_UNIT: Dict[str, float] = {
     "Diesel": 2.68,     # kg CO2 / Litre
     "Petrol": 2.31,     # kg CO2 / Litre
-    "Hybrid": 1.85,     # kg CO2 / Litre (accounting for regenerative powertrain)
+    "Hybrid": 2.31,     # kg CO2 / Litre (burns petrol; efficiency is in the fuel prediction)
     "CNG": 1.95,        # kg CO2 / kg or equivalent
     "Electric": 0.45,   # kg CO2 / kWh (grid average benchmark)
     "Default": 2.65,    # kg CO2 / Litre blended

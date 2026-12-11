@@ -192,9 +192,8 @@ class QuantumInspiredOptimizer:
         self.n = len(vehicles)
         self.m = len(routes)
 
-        if self.config.seed is not None:
-            random.seed(self.config.seed)
-            np.random.seed(self.config.seed)
+        # Private RNG: seeding must not change Python's global random state.
+        self._rng = random.Random(self.config.seed)
 
         self._available_idx = [i for i, v in enumerate(vehicles) if v.available]
         if not self._available_idx:
@@ -208,6 +207,15 @@ class QuantumInspiredOptimizer:
 
         self.cost_matrix = self._build_cost_matrix()
         self.co2_matrix = self._build_co2_matrix()
+
+        # Precomputed constraint masks so penalty evaluation is vectorised.
+        self._unavailable = np.array([not v.available for v in vehicles])
+        shortfall = np.array([
+            [max(0.0, r.required_payload_kg - v.max_payload_kg) for r in routes]
+            for v in vehicles
+        ])
+        self._capacity_shortfall = shortfall
+        self._capacity_violation = shortfall > 0
 
     # ---- cost matrix ------------------------------------------------
 
@@ -227,13 +235,17 @@ class QuantumInspiredOptimizer:
                     cost[i, j] = 1e9  # no fuel/CO2 prediction for this pair: unpriceable
                     continue
 
-                # Risk-aware fuel consumption: F_risk = F_hat + lambda * (F_high - F_hat)
-                if pred.risk_adjusted_fuel_l is not None:
-                    effective_fuel = pred.risk_adjusted_fuel_l
-                elif pred.uncertainty_l is not None:
-                    effective_fuel = pred.predicted_fuel_l + (self.config.risk_aversion_lambda * pred.uncertainty_l)
+                # Risk-aware fuel consumption: F_risk = F_hat + lambda * (F_high - F_hat).
+                # The optimizer's own lambda wins: a precomputed
+                # risk_adjusted_fuel_l may have been made with a different
+                # lambda, which silently ignored the configured setting.
+                lam = self.config.risk_aversion_lambda
+                if pred.uncertainty_l is not None:
+                    effective_fuel = pred.predicted_fuel_l + lam * pred.uncertainty_l
                 elif pred.fuel_upper_l is not None:
-                    effective_fuel = pred.predicted_fuel_l + (self.config.risk_aversion_lambda * (pred.fuel_upper_l - pred.predicted_fuel_l))
+                    effective_fuel = pred.predicted_fuel_l + lam * (pred.fuel_upper_l - pred.predicted_fuel_l)
+                elif pred.risk_adjusted_fuel_l is not None:
+                    effective_fuel = pred.risk_adjusted_fuel_l
                 else:
                     effective_fuel = pred.predicted_fuel_l
 
@@ -288,31 +300,27 @@ class QuantumInspiredOptimizer:
           - unavailable vehicles never used
           - no capacity violations
         """
-        penalty = 0.0
-        violations = 0
-
+        cp = self.config.constraint_penalty
         route_sums = matrix.sum(axis=0)
-        for s in route_sums:
-            if s != 1:
-                violations += 1
-                penalty += self.config.constraint_penalty * abs(s - 1)
+        bad_routes = route_sums != 1
+        violations = int(bad_routes.sum())
+        penalty = cp * float(np.abs(route_sums - 1)[bad_routes].sum())
 
         vehicle_loads = matrix.sum(axis=1)
-        for i, v in enumerate(self.vehicles):
-            if vehicle_loads[i] > 1:
-                violations += 1
-                penalty += self.config.constraint_penalty * (vehicle_loads[i] - 1)
-            if not v.available and vehicle_loads[i] > 0:
-                violations += 1
-                penalty += self.config.constraint_penalty * vehicle_loads[i]
+        over = vehicle_loads > 1
+        violations += int(over.sum())
+        penalty += cp * float((vehicle_loads[over] - 1).sum())
 
-        for i, v in enumerate(self.vehicles):
-            for j, r in enumerate(self.routes):
-                if matrix[i, j] == 1 and v.max_payload_kg < r.required_payload_kg:
-                    violations += 1
-                    penalty += self.config.constraint_penalty + (
-                        self.config.capacity_shortfall_penalty * (r.required_payload_kg - v.max_payload_kg)
-                    )
+        unavailable_used = self._unavailable & (vehicle_loads > 0)
+        violations += int(unavailable_used.sum())
+        penalty += cp * float(vehicle_loads[unavailable_used].sum())
+
+        cap_hits = (matrix == 1) & self._capacity_violation
+        n_cap = int(cap_hits.sum())
+        violations += n_cap
+        penalty += cp * n_cap + self.config.capacity_shortfall_penalty * float(
+            self._capacity_shortfall[cap_hits].sum()
+        )
 
         if self.config.enforce_carbon_hard_cap and self.config.carbon_budget_kg is not None:
             total_co2 = float(np.sum(matrix * self.co2_matrix))
@@ -336,28 +344,71 @@ class QuantumInspiredOptimizer:
 
     # ---- Simulated Annealing (quantum-inspired) ----------------------
 
-    def _random_valid_start(self) -> np.ndarray:
-        """Each route gets an available vehicle with sufficient capacity if possible."""
-        matrix = np.zeros((self.n, self.m))
-        used = set()
-        for j, r in enumerate(self.routes):
-            valid_avail = [
-                i for i in self._available_idx
-                if i not in used and self.vehicles[i].max_payload_kg >= r.required_payload_kg
-            ]
-            if not valid_avail:
-                valid_avail = [
-                    i for i in self._available_idx
-                    if self.vehicles[i].max_payload_kg >= r.required_payload_kg
-                ]
-            if not valid_avail:
-                valid_avail = self._available_idx
-            i = random.choice(valid_avail)
-            matrix[i, j] = 1
-            used.add(i)
-        return matrix
+    # The annealing loop works on a route -> vehicle list (-1 = unassigned)
+    # and scores it in plain Python. Doing the same with NumPy on a small
+    # matrix spent most of its time in per-call overhead. The final state is
+    # converted back to a matrix and scored with `_evaluate`, so reported
+    # figures use exactly the same definition as the other solvers.
 
-    def _neighbor(self, matrix: np.ndarray) -> np.ndarray:
+    def _sa_tables(self):
+        cfg = self.config
+        cost = self.cost_matrix.tolist()
+        co2 = self.co2_matrix.tolist()
+        cap_pen = [
+            [
+                (cfg.constraint_penalty + cfg.capacity_shortfall_penalty * sf) if sf > 0 else 0.0
+                for sf in row
+            ]
+            for row in self._capacity_shortfall.tolist()
+        ]
+        cap_hit = self._capacity_violation.tolist()
+        unavailable = self._unavailable.tolist()
+        return cost, co2, cap_pen, cap_hit, unavailable
+
+    def _sa_score(self, assign, tables) -> float:
+        cost, co2, cap_pen, cap_hit, unavailable = tables
+        cfg = self.config
+        cp = cfg.constraint_penalty
+        n = self.n
+        loads = [0] * n
+        total = 0.0
+        total_co2 = 0.0
+        for j, i in enumerate(assign):
+            if i < 0:
+                total += cp  # route not covered
+                continue
+            loads[i] += 1
+            total += cost[i][j] + cap_pen[i][j]
+            total_co2 += co2[i][j]
+        assigned = sum(loads)
+        if assigned:
+            mean = assigned / n
+            var = sum((l - mean) ** 2 for l in loads) / n
+            total += var * cfg.imbalance_weight
+        for i, l in enumerate(loads):
+            if l > 1:
+                total += cp * (l - 1)
+            if l and unavailable[i]:
+                total += cp * l
+        if cfg.enforce_carbon_hard_cap and cfg.carbon_budget_kg is not None and total_co2 > cfg.carbon_budget_kg:
+            total += cp * (total_co2 - cfg.carbon_budget_kg)
+        return total
+
+    def _sa_start(self, tables):
+        cap_hit = tables[3]
+        assign = [-1] * self.m
+        used = set()
+        for j in range(self.m):
+            fits = [i for i in self._available_idx if not cap_hit[i][j]]
+            cand = [i for i in fits if i not in used] or fits or self._available_idx
+            if not cand:
+                continue
+            i = self._rng.choice(cand)
+            assign[j] = i
+            used.add(i)
+        return assign
+
+    def _sa_neighbor(self, assign, tables):
         """Move: swap two route assignments, reassign one route to an available
         vehicle, or drop/add a route's assignment entirely.
 
@@ -368,72 +419,68 @@ class QuantumInspiredOptimizer:
         how many iterations run (a structural search-space gap, not a tuning
         one). They're always available, not just when a cap is configured,
         since "leave a route unassigned" is already a legal, scored state."""
-        new_matrix = matrix.copy()
-        used = [i for i in range(self.n) if new_matrix[i, :].sum() > 0]
+        cap_hit = tables[3]
+        rng = self._rng
+        new = list(assign)
+        used = set(i for i in new if i >= 0)
         unused_avail = [i for i in self._available_idx if i not in used]
-        assigned_routes = [j for j in range(self.m) if new_matrix[:, j].sum() > 0]
-        unassigned_routes = [j for j in range(self.m) if new_matrix[:, j].sum() == 0]
+        assigned_routes = [j for j, i in enumerate(new) if i >= 0]
+        unassigned_routes = [j for j, i in enumerate(new) if i < 0]
 
-        roll = random.random()
-
+        roll = rng.random()
         if roll < 0.15 and assigned_routes:
-            # Drop move: unassign one currently-covered route.
-            j = random.choice(assigned_routes)
-            new_matrix[:, j] = 0
+            new[rng.choice(assigned_routes)] = -1
         elif roll < 0.30 and unassigned_routes and (unused_avail or self._available_idx):
-            # Add move: assign a currently-unassigned route to an available vehicle.
-            j = random.choice(unassigned_routes)
-            r = self.routes[j]
-            cand = [i for i in unused_avail if self.vehicles[i].max_payload_kg >= r.required_payload_kg]
-            if not cand:
-                cand = unused_avail if unused_avail else self._available_idx
-            i = random.choice(cand)
-            new_matrix[i, j] = 1
+            j = rng.choice(unassigned_routes)
+            cand = [i for i in unused_avail if not cap_hit[i][j]] or unused_avail or self._available_idx
+            new[j] = rng.choice(cand)
         elif self.m >= 2 and len(assigned_routes) >= 2 and (not unused_avail or roll < 0.65):
-            # Swap move between two currently-assigned routes.
-            j1, j2 = random.sample(assigned_routes, 2)
-            i1 = int(np.argmax(new_matrix[:, j1]))
-            i2 = int(np.argmax(new_matrix[:, j2]))
-            new_matrix[i1, j1] = 0
-            new_matrix[i2, j2] = 0
-            new_matrix[i2, j1] = 1
-            new_matrix[i1, j2] = 1
+            j1, j2 = rng.sample(assigned_routes, 2)
+            new[j1], new[j2] = new[j2], new[j1]
         elif assigned_routes:
-            # Reassign move: move one currently-assigned route to a different vehicle.
-            j = random.choice(assigned_routes)
-            r = self.routes[j]
-            cand = [i for i in unused_avail if self.vehicles[i].max_payload_kg >= r.required_payload_kg]
-            if not cand:
-                cand = unused_avail if unused_avail else self._available_idx
-            new_matrix[:, j] = 0
-            i = random.choice(cand)
-            new_matrix[i, j] = 1
-        # else: no legal move found (e.g. no routes assigned at all) — return unchanged.
-        return new_matrix
+            j = rng.choice(assigned_routes)
+            cand = [i for i in unused_avail if not cap_hit[i][j]] or unused_avail or self._available_idx
+            new[j] = rng.choice(cand)
+        return new
+
+    def _assign_to_matrix(self, assign) -> np.ndarray:
+        matrix = np.zeros((self.n, self.m))
+        for j, i in enumerate(assign):
+            if i >= 0:
+                matrix[i, j] = 1
+        return matrix
 
     def solve_simulated_annealing(self) -> AssignmentResult:
         start = time.time()
-        current = self._random_valid_start()
-        current_eval = self._evaluate(current)
-        best, best_eval = current.copy(), current_eval
+        tables = self._sa_tables()
+        current = self._sa_start(tables)
+        current_score = self._sa_score(current, tables)
+        best, best_score = current, current_score
 
         temp = self.config.initial_temp
+        # Previously temperature hit min_temp after ~2,760 steps at the default
+        # cooling_rate, so max_iterations (20,000) never applied. Use whichever
+        # schedule is slower so the full iteration budget is actually searched.
+        schedule_rate = (self.config.min_temp / self.config.initial_temp) ** (
+            1.0 / max(1, self.config.max_iterations)
+        )
+        cooling_rate = max(self.config.cooling_rate, schedule_rate)
         iteration = 0
         while temp > self.config.min_temp and iteration < self.config.max_iterations:
-            candidate = self._neighbor(current)
-            candidate_eval = self._evaluate(candidate)
-            delta = candidate_eval["total"] - current_eval["total"]
-
-            if delta < 0 or random.random() < math.exp(-delta / temp):
-                current, current_eval = candidate, candidate_eval
-                if current_eval["total"] < best_eval["total"]:
-                    best, best_eval = current.copy(), current_eval
-
-            temp *= self.config.cooling_rate
+            candidate = self._sa_neighbor(current, tables)
+            candidate_score = self._sa_score(candidate, tables)
+            delta = candidate_score - current_score
+            if delta < 0 or self._rng.random() < math.exp(-delta / temp):
+                current, current_score = candidate, candidate_score
+                if current_score < best_score:
+                    best, best_score = current, current_score
+            temp *= cooling_rate
             iteration += 1
 
+        best_matrix = self._assign_to_matrix(best)
+        best_eval = self._evaluate(best_matrix)
         return AssignmentResult(
-            assignment_matrix=best,
+            assignment_matrix=best_matrix,
             total_cost=best_eval["total"],
             base_cost=best_eval["base"],
             imbalance_penalty=best_eval["imbalance"],
@@ -460,13 +507,20 @@ class QuantumInspiredOptimizer:
             for j in range(self.m)
         }
 
+        # Coverage is soft: each route is served at most once, and every
+        # unserved route costs constraint_penalty. With "== 1" the model was
+        # infeasible whenever routes outnumbered usable vehicles or a carbon
+        # cap could not cover every route, and the solver status was never
+        # checked, so leftover variable values were read as a solution.
         prob += pulp.lpSum(
             x[i, j] * self.cost_matrix[i, j] for i in range(self.n) for j in range(self.m)
+        ) + pulp.lpSum(
+            self.config.constraint_penalty * (1 - pulp.lpSum(x[i, j] for i in range(self.n)))
+            for j in range(self.m)
         )
 
-        # every route assigned exactly once (hard constraint)
         for j in range(self.m):
-            prob += pulp.lpSum(x[i, j] for i in range(self.n)) == 1
+            prob += pulp.lpSum(x[i, j] for i in range(self.n)) <= 1
 
         # each vehicle serves at most one route (hard constraint; one-to-one assignment)
         for i in range(self.n):
@@ -490,17 +544,32 @@ class QuantumInspiredOptimizer:
                 x[i, j] * self.co2_matrix[i, j] for i in range(self.n) for j in range(self.m)
             ) <= self.config.carbon_budget_kg
 
-        # Use COIN_CMD (preferred) with fallback to PULP_CBC_CMD for older installs.
-        # If the CBC binary is not installed (PulpSolverError), fall back to Hungarian
-        # which already respects all constraints via cost-matrix masking.
-        try:
+        # Prefer the CBC binary bundled with PuLP; COIN_CMD only works when
+        # cbc is on PATH, which made the exact solver silently never run.
+        solver = None
+        for factory in (getattr(pulp, "PULP_CBC_CMD", None), getattr(pulp, "COIN_CMD", None)):
+            if factory is None:
+                continue
             try:
-                solver = pulp.COIN_CMD(msg=0)
+                candidate = factory(msg=0)
+                if candidate.available():
+                    solver = candidate
+                    break
             except Exception:
-                solver = pulp.PULP_CBC_CMD(msg=0)  # type: ignore[attr-defined]
+                continue
+        if solver is None:
+            logger.warning("No MILP solver available; using Hungarian fallback.")
+            return self._solve_hungarian()
+
+        try:
             prob.solve(solver)
-        except Exception as exc:  # cbc.exe not on PATH
-            logger.warning("MILP solver unavailable (%s); using Hungarian fallback.", exc)
+        except Exception as exc:
+            logger.warning("MILP solve failed (%s); using Hungarian fallback.", exc)
+            return self._solve_hungarian()
+
+        status = pulp.LpStatus.get(prob.status, str(prob.status))
+        if status != "Optimal":
+            logger.warning("MILP returned status %s; using Hungarian fallback.", status)
             return self._solve_hungarian()
 
         matrix = np.zeros((self.n, self.m))
@@ -546,6 +615,18 @@ class QuantumInspiredOptimizer:
             # Only keep the assignment if it isn't a penalty slot
             if cost[i, j] < 1e6:
                 matrix[i, j] = 1
+
+        # The Hungarian algorithm cannot express a global CO2 budget. When a
+        # hard cap is set, drop the highest-emitting assignments until the plan
+        # fits, rather than returning a plan that breaks the cap.
+        if self.config.enforce_carbon_hard_cap and self.config.carbon_budget_kg is not None:
+            budget = self.config.carbon_budget_kg
+            while float(np.sum(matrix * self.co2_matrix)) > budget + 1e-6:
+                assigned = np.argwhere(matrix == 1)
+                if len(assigned) == 0:
+                    break
+                worst = max(assigned, key=lambda ij: self.co2_matrix[ij[0], ij[1]])
+                matrix[worst[0], worst[1]] = 0
 
         ev = self._evaluate(matrix)
         return AssignmentResult(
@@ -638,6 +719,7 @@ class QuantumInspiredOptimizer:
             and checks["is_binary"]
             and checks["no_double_booking"]
             and checks["no_unavailable_vehicles_used"]
+            and checks["no_capacity_violations"]
             and checks["within_carbon_budget"]
             and checks["no_nan_or_negative_cost"]
         )
@@ -666,7 +748,7 @@ class QuantumInspiredOptimizer:
             pred = self._prediction_lookup.get((vehicle.vehicle_id, route.route_id))
             
             risk_fuel = pred.risk_adjusted_fuel_l if pred else None
-            if pred and risk_fuel is None and pred.uncertainty_l is not None:
+            if pred and pred.uncertainty_l is not None:
                 risk_fuel = round(pred.predicted_fuel_l + (self.config.risk_aversion_lambda * pred.uncertainty_l), 2)
 
             pairs.append({

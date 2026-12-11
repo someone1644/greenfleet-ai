@@ -31,48 +31,23 @@ from .quantum_optimizer import (
 logger = logging.getLogger(__name__)
 
 
-def optimize_routes(
+def optimize_routes_detailed(
     vehicles: List[Vehicle],
     routes: List[Route],
     predictions: List[Prediction],
     config: Optional[OptimizationConfig] = None,
     method: str = "quantum_inspired",
-) -> List[Dict[str, object]]:
-    """
-    Given predicted vehicle-route fuel values, produce valid vehicle-route
-    assignments.
-
-    Args:
-        vehicles: fleet to assign from.
-        routes: routes that need a vehicle.
-        predictions: Person 1's per (vehicle_id, route_id) fuel/CO2 output.
-        config: solver tuning knobs; defaults to `OptimizationConfig()`.
-        method: "quantum_inspired" | "classical_baseline" | "milp" |
-                "hungarian" | "simulated_annealing"
-
-    Returns:
-        The locked Assignment contract, one row per assigned route:
-        [{"vehicle_id", "route_id", "predicted_fuel_l", "status"}, ...]
-
-    Notes:
-        Partial assignments (e.g. more routes than vehicles, or all vehicles
-        unavailable) are returned as-is rather than raising.  The caller
-        receives an empty or partial list and surfaces it via solver_status.
-    """
+) -> Dict[str, object]:
+    """Like `optimize_routes`, but also returns the verification checks and
+    the solver that actually produced the result:
+    {"assignments": [...], "verification": {...}, "method": str}."""
     optimizer = QuantumInspiredOptimizer(vehicles, routes, predictions, config)
 
     result: AssignmentResult
     if method == "quantum_inspired":
         result = optimizer.solve_simulated_annealing()
         verification = optimizer.verify_solution(result)
-        hard_cap_active = getattr(optimizer.config, "enforce_carbon_hard_cap", False)
-        # If a hard carbon cap is configured and SA already respects it, never fall
-        # back to classical_baseline() for some other reason (e.g. leaving routes
-        # unassigned to stay under budget trips the general cost-sanity check) —
-        # the classical path's Hungarian fallback can't enforce a global carbon
-        # constraint at all, so falling back would silently blow the cap the
-        # caller explicitly asked to enforce.
-        if not verification["is_valid"] and not (hard_cap_active and verification["within_carbon_budget"]):
+        if not verification["is_valid"]:
             result = optimizer.solve_classical_baseline()
     elif method in ("classical_baseline", "milp"):
         result = optimizer.solve_classical_baseline()
@@ -85,12 +60,38 @@ def optimize_routes(
 
     verification = optimizer.verify_solution(result)
     if not verification["is_valid"]:
-        # Log but don't crash — return best-effort partial result so the
-        # API always returns 200 with whatever assignments were feasible.
         logger.warning(
-            "Optimizer returned a partial/constrained solution (%s): %s",
+            "Optimizer returned a solution that breaks a hard constraint (%s): %s",
             result.method,
             verification["details"],
         )
+    elif not verification["every_route_assigned"]:
+        logger.info(
+            "Optimizer left routes unassigned (%s): %s",
+            result.method,
+            verification["details"]["unassigned_routes"],
+        )
 
-    return optimizer.to_assignment_list(result)
+    return {
+        "assignments": optimizer.to_assignment_list(result),
+        "verification": verification,
+        "method": result.method,
+    }
+
+
+def optimize_routes(
+    vehicles: List[Vehicle],
+    routes: List[Route],
+    predictions: List[Prediction],
+    config: Optional[OptimizationConfig] = None,
+    method: str = "quantum_inspired",
+) -> List[Dict[str, object]]:
+    """
+    Given predicted vehicle-route fuel values, produce valid vehicle-route
+    assignments: [{"vehicle_id", "route_id", "predicted_fuel_l", "status"}, ...].
+
+    Routes that cannot be served (more routes than usable vehicles, or a hard
+    carbon cap) are left out of the list. Use `optimize_routes_detailed` to
+    get the verification checks and the solver actually used.
+    """
+    return optimize_routes_detailed(vehicles, routes, predictions, config, method)["assignments"]

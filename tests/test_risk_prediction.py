@@ -145,9 +145,14 @@ class TestOptimizerRiskIntegration(unittest.TestCase):
         config_neutral = CoreOptConfig(fuel_weight=1.0, co2_weight=0.0, distance_weight=0.0, risk_aversion_lambda=0.0)
         opt_neutral = QuantumInspiredOptimizer([v], [r], [pred], config=config_neutral)
         
-        # When risk_adjusted_fuel_l is explicitly set, cost uses it
+        # The optimizer's own lambda wins over a precomputed risk_adjusted_fuel_l
+        # (which may have been made with a different lambda).
         cost_neutral = opt_neutral._build_cost_matrix()[0, 0]
-        self.assertAlmostEqual(cost_neutral, 21.5 + (0.05 * 2000.0), places=1)
+        self.assertAlmostEqual(cost_neutral, 20.0 + (0.05 * 2000.0), places=1)
+
+        config_averse = CoreOptConfig(fuel_weight=1.0, co2_weight=0.0, distance_weight=0.0, risk_aversion_lambda=0.5)
+        cost_averse = QuantumInspiredOptimizer([v], [r], [pred], config=config_averse)._build_cost_matrix()[0, 0]
+        self.assertAlmostEqual(cost_averse, 21.5 + (0.05 * 2000.0), places=1)
 
     def test_9_carbon_governor_operates_independently(self):
         """8. Verify Carbon Governor dynamic CO2 weight scales independently of risk aversion."""

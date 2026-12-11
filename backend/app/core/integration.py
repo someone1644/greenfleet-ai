@@ -11,7 +11,8 @@ from typing import Any, Dict, List, Optional
 
 from . import behavior_registry
 from .config import settings
-from .optimizer import optimize_routes
+from .costing import assignment_operating_cost
+from .optimizer import optimize_routes_detailed
 from .vehicle_profiles import get_vehicle_profile
 from .quantum_optimizer import (
     OptimizationConfig as CoreOptConfig,
@@ -35,7 +36,7 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 try:
-    from ml_engine.predict import estimate_co2, predict_trip, build_fuel_cost_matrix
+    from ml_engine.predict import estimate_co2, predict_trip, predict_trips_batch, build_fuel_cost_matrix
     ML_AVAILABLE = True
 except Exception as e:
     logger.warning(f"ml_engine import failed: {e}. Using physics-grounded fallback.")
@@ -112,7 +113,25 @@ def predict_fuel_and_co2(
     Uses trained LightGBM ML model if available; otherwise uses physics fallback.
     """
     predictions: List[PredictionModel] = []
-    
+
+    # Run the ML model once over every eligible pair instead of once per pair.
+    ml_results: Dict[tuple, Dict[str, Any]] = {}
+    if ML_AVAILABLE:
+        ml_pairs = [
+            (v, r) for v in vehicles if v.vehicle_type in _ML_KNOWN_VEHICLE_TYPES for r in routes
+        ]
+        if ml_pairs:
+            try:
+                batch = predict_trips_batch(
+                    [(v.model_dump(), r.model_dump()) for v, r in ml_pairs],
+                    risk_aversion_lambda=risk_aversion_lambda,
+                )
+                ml_results = {
+                    (v.vehicle_id, r.route_id): res for (v, r), res in zip(ml_pairs, batch)
+                }
+            except Exception as ex:
+                logger.debug(f"Batch ML inference failed, falling back per pair: {ex}")
+
     for v in vehicles:
         # Persisted driving-behavior score inflates fuel/CO2 proportionally
         # for a badly-driven vehicle — applied uniformly regardless of
@@ -123,9 +142,11 @@ def predict_fuel_and_co2(
         behavior_multiplier = behavior_registry.get_behavior_multiplier(v.vehicle_id)
 
         for r in routes:
-            trip_data: Optional[Dict[str, Any]] = None
+            trip_data: Optional[Dict[str, Any]] = ml_results.get((v.vehicle_id, r.route_id))
+            if trip_data is not None:
+                trip_data = dict(trip_data)
 
-            if ML_AVAILABLE and v.vehicle_type in _ML_KNOWN_VEHICLE_TYPES:
+            if trip_data is None and ML_AVAILABLE and v.vehicle_type in _ML_KNOWN_VEHICLE_TYPES:
                 try:
                     v_dict = v.model_dump()
                     r_dict = r.model_dump()
@@ -184,6 +205,7 @@ def run_greenflow_optimizer(
     predictions: Optional[List[PredictionModel]] = None,
     config: Optional[OptimizationConfigModel] = None,
     method: str = "quantum_inspired",
+    fuel_pricing: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
     Runs the optimizer (Person 3 interface) with risk-adjusted fuel and dynamic carbon weight.
@@ -255,13 +277,15 @@ def run_greenflow_optimizer(
         )
     
     t0 = time.perf_counter()
-    raw_assignments = optimize_routes(
+    detailed = optimize_routes_detailed(
         vehicles=core_vehicles,
         routes=core_routes,
         predictions=core_predictions,
         config=core_config,
         method=method,
     )
+    raw_assignments = detailed["assignments"]
+    verification = detailed["verification"]
     runtime = time.perf_counter() - t0
     
     # Map predictions and vehicle details to calculate full assignment metadata
@@ -284,16 +308,8 @@ def run_greenflow_optimizer(
         fuel_val = float(item.get("predicted_fuel_l") or (pred.predicted_fuel_l if pred else 0.0))
         co2_val = float(pred.estimated_co2_kg if pred else (fuel_val * 2.68))
         
-        # Calculate cost
-        fuel_price = settings.FUEL_PRICES_PER_LITRE.get(
-            veh.fuel_type if veh else "Diesel", settings.FUEL_PRICES_PER_LITRE["Default"]
-        )
-        base_km_rate = settings.VEHICLE_TYPE_BASE_COST_PER_KM.get(
-            veh.vehicle_type if veh else "Default", settings.VEHICLE_TYPE_BASE_COST_PER_KM["Default"]
-        )
-        dist = rt.distance_km if rt else 50.0
-        
-        op_cost = round((fuel_val * fuel_price) + (dist * base_km_rate), 2)
+        dist = rt.distance_km if rt else 0.0
+        op_cost = assignment_operating_cost(veh, dist, fuel_val, fuel_pricing)
         
         total_fuel += fuel_val
         total_co2 += co2_val
@@ -316,19 +332,45 @@ def run_greenflow_optimizer(
         )
 
     
+    # Routes the optimizer could not serve are listed explicitly, the same way
+    # the baseline heuristic reports them.
+    for r_id in verification["details"]["unassigned_routes"]:
+        assignment_models.append(
+            AssignmentModel(
+                vehicle_id="UNASSIGNED",
+                route_id=r_id,
+                predicted_fuel_l=None,
+                estimated_co2_kg=None,
+                operating_cost=None,
+                status="unassigned",
+            )
+        )
+
+    hard_violations = []
+    details = verification["details"]
+    for key in ("vehicles_double_booked", "unavailable_vehicles_used", "capacity_violations"):
+        if details[key]:
+            hard_violations.append({key: details[key]})
+    if not verification["within_carbon_budget"]:
+        hard_violations.append({"carbon_budget_exceeded_kg": details["total_co2_kg"]})
+
+    assigned_count = sum(1 for a in assignment_models if a.status == "assigned")
     avail_count = sum(1 for v in vehicles if v.available)
-    utilisation = (len(assignment_models) / max(avail_count, 1)) * 100.0 if avail_count > 0 else 0.0
+    utilisation = (assigned_count / avail_count) * 100.0 if avail_count > 0 else 0.0
     
     return {
         "success": True,
-        "method": method,
+        "method": detailed["method"],
+        "requested_method": method,
         "assignments": assignment_models,
         "total_predicted_fuel_l": round(total_fuel, 1),
         "total_estimated_co2_kg": round(total_co2, 1),
         "total_operating_cost": round(total_cost, 2),
         "fleet_utilisation_pct": round(utilisation, 1),
-        "feasible": True,
+        "feasible": bool(verification["is_valid"]),
+        "all_routes_assigned": bool(verification["every_route_assigned"]),
+        "unassigned_routes": details["unassigned_routes"],
         "runtime_seconds": round(runtime, 4),
-        "constraint_violations": [],
+        "constraint_violations": hard_violations,
         "error": None,
     }

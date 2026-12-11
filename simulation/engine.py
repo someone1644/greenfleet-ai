@@ -15,6 +15,7 @@ from backend.app.core.carbon_governor import (
     DEFAULT_SHIFT_BUDGET_KG,
 )
 from backend.app.core.config import settings
+from backend.app.core.costing import assignment_operating_cost
 from backend.app.core.explainability import explain_assignment
 from backend.app.core.economics import (
     calculate_fleet_fuel_cost,
@@ -85,6 +86,8 @@ class SimulationEngine:
         self.baseline_assignments: List[AssignmentModel] = []
         self.greenflow_assignments: List[AssignmentModel] = []
         self.benchmark: Optional[BenchmarkComparison] = None
+        # Risk aversion used for the current predictions; explanations reuse it.
+        self.risk_aversion_lambda: float = settings.DEFAULT_RISK_AVERSION_LAMBDA
         
         # Initialize default state
         self.reset()
@@ -95,12 +98,13 @@ class SimulationEngine:
         with self._lock:
             self.scenario = ScenarioType.NORMAL
             _, self.routes = generate_scenario(ScenarioType.NORMAL)
+            self.risk_aversion_lambda = settings.DEFAULT_RISK_AVERSION_LAMBDA
             self.vehicles = vehicle_registry.list_vehicles()
             self.predictions = predict_fuel_and_co2(self.vehicles, self.routes)
             
             # Compute baseline assignments
             self.baseline_assignments = solve_baseline_heuristic(
-                self.vehicles, self.routes, self.predictions
+                self.vehicles, self.routes, self.predictions, fuel_pricing=self.fuel_pricing
             )
             
             # Reset carbon governor
@@ -136,7 +140,7 @@ class SimulationEngine:
             
             # Run baseline under new scenario
             self.baseline_assignments = solve_baseline_heuristic(
-                self.vehicles, self.routes, self.predictions
+                self.vehicles, self.routes, self.predictions, fuel_pricing=self.fuel_pricing
             )
             
             base_kpi = self._calculate_kpis(self.baseline_assignments, "Baseline Heuristic")
@@ -186,6 +190,7 @@ class SimulationEngine:
         """
         with self._lock:
             opt_config = self._resolve_opt_config(config)
+            self.risk_aversion_lambda = opt_config.risk_aversion_lambda
 
             # Recompute predictions fresh (not the ones cached at reset/scenario
             # time) so newly-logged driving-behavior telemetry actually shows
@@ -196,7 +201,7 @@ class SimulationEngine:
             # Re-derive the baseline from the *same* predictions so the
             # baseline-vs-optimised comparison is like-for-like.
             self.baseline_assignments = solve_baseline_heuristic(
-                self.vehicles, self.routes, self.predictions
+                self.vehicles, self.routes, self.predictions, fuel_pricing=self.fuel_pricing
             )
 
             # 2. Run optimization engine with dynamic carbon penalty
@@ -206,6 +211,7 @@ class SimulationEngine:
                 predictions=self.predictions,
                 config=opt_config,
                 method=method,
+                fuel_pricing=self.fuel_pricing,
             )
             self.greenflow_assignments = opt_result["assignments"]
 
@@ -299,6 +305,7 @@ class SimulationEngine:
                 routes=self.routes,
                 predictions=self.predictions,
                 config=self._resolve_opt_config(),
+                fuel_pricing=self.fuel_pricing,
             )
             self.greenflow_assignments = opt_result["assignments"]
         self.benchmark = self._build_benchmark()
@@ -340,7 +347,7 @@ class SimulationEngine:
                 routes=self.routes,
                 predictions=self.predictions,
                 carbon_budget=carbon_model,
-                risk_aversion_lambda=0.5,
+                risk_aversion_lambda=self.risk_aversion_lambda,
             )
 
 
@@ -466,11 +473,28 @@ class SimulationEngine:
         """Updates fuel pricing assumptions and triggers KPI recalculation."""
         with self._lock:
             self.fuel_pricing = pricing
+            # Per-trip operating costs embed fuel prices, so refresh them.
+            self.baseline_assignments = self._reprice(self.baseline_assignments)
+            self.greenflow_assignments = self._reprice(self.greenflow_assignments)
             if self.benchmark is not None:
                 # Recompute with the new prices. Must not call get_benchmark()
                 # here: self._lock is not re-entrant and that would deadlock.
                 self.benchmark = None
                 self._ensure_benchmark_locked()
+
+    def _reprice(self, assignments: List[AssignmentModel]) -> List[AssignmentModel]:
+        v_map = {v.vehicle_id: v for v in self.vehicles}
+        r_map = {r.route_id: r for r in self.routes}
+        out = []
+        for a in assignments:
+            if a.status == "assigned" and a.predicted_fuel_l is not None:
+                route = r_map.get(a.route_id)
+                a = a.model_copy(update={"operating_cost": assignment_operating_cost(
+                    v_map.get(a.vehicle_id), route.distance_km if route else 0.0,
+                    a.predicted_fuel_l, self.fuel_pricing,
+                )})
+            out.append(a)
+        return out
 
     def update_carbon_pricing(self, pricing: CarbonPricingConfig):
         """Updates internal carbon shadow pricing."""

@@ -15,13 +15,17 @@ from backend.app.models.schemas import (
     VehiclePair,
 )
 from backend.app.api.prediction import _calculate_stub_prediction
-from backend.app.core.optimizer import optimize_routes
+import logging
+
+from backend.app.core.optimizer import optimize_routes_detailed
 from backend.app.core.quantum_optimizer import (
     Vehicle as OptVehicle,
     Route as OptRoute,
     Prediction as OptPrediction,
     OptimizationConfig,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/optimize", tags=["Optimization"])
 
@@ -98,9 +102,8 @@ def compute_assignments(request: OptimizeRequest):
         config.co2_weight = 0.5
         config.fuel_weight = 2.0
 
-    solver_label = "classical_baseline"
     try:
-        raw_assignments = optimize_routes(
+        result = optimize_routes_detailed(
             vehicles=opt_vehicles,
             routes=opt_routes,
             predictions=opt_predictions,
@@ -108,15 +111,17 @@ def compute_assignments(request: OptimizeRequest):
             method="classical_baseline",
         )
     except Exception:
-        # Fallback to quantum-inspired heuristic
-        solver_label = "quantum_inspired"
-        raw_assignments = optimize_routes(
+        logger.exception("Classical optimizer failed; retrying with simulated annealing")
+        result = optimize_routes_detailed(
             vehicles=opt_vehicles,
             routes=opt_routes,
             predictions=opt_predictions,
             config=config,
             method="quantum_inspired",
         )
+    raw_assignments = result["assignments"]
+    solver_label = result["method"]
+    is_valid = bool(result["verification"]["is_valid"])
 
     # Convert back to standard Assignment schemas
     assignments = [
@@ -149,6 +154,10 @@ def compute_assignments(request: OptimizeRequest):
         unassigned_routes=unassigned_routes,
         total_fuel_l=round(total_fuel, 2),
         total_co2_kg=round(total_co2, 2),
-        solver_status="OPTIMAL" if not unassigned_routes else "FEASIBLE_PARTIAL",
+        solver_status=(
+            "INFEASIBLE" if not is_valid
+            else "OPTIMAL" if not unassigned_routes
+            else "FEASIBLE_PARTIAL"
+        ),
         solver_used=solver_label,
     )

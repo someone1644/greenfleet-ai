@@ -267,6 +267,51 @@ def predict_trip(
 
 
 
+
+def predict_trips_batch(
+    pairs: List[tuple],
+    model: Any = None,
+    risk_aversion_lambda: float = 0.0,
+    confidence_level: float = 0.90,
+) -> List[Dict[str, Any]]:
+    """
+    Batch version of `predict_trip` for a list of (vehicle_data, route_data)
+    pairs. Runs the model once over a single DataFrame instead of once per
+    pair, and returns the same dicts `predict_trip` would, in the same order.
+    """
+    if not pairs:
+        return []
+    mdl = model or get_model()
+    if mdl == "physics_fallback" or not hasattr(mdl, "predict"):
+        return [
+            predict_trip(v, r, model=mdl, risk_aversion_lambda=risk_aversion_lambda)
+            for v, r in pairs
+        ]
+
+    df = pd.DataFrame([_prepare_inference_row(v, r) for v, r in pairs])
+    raw = mdl.predict(df)
+    q_hat = CONFORMAL_Q_HAT_95 if confidence_level >= 0.95 else CONFORMAL_Q_HAT_90
+    lam = max(0.0, risk_aversion_lambda)
+
+    results = []
+    for (vehicle_data, route_data), pred in zip(pairs, raw):
+        fuel_l = round(float(max(0.1, pred)), 1)
+        uncertainty_l = round(float(q_hat * calculate_dispersion_factor(vehicle_data, route_data)), 2)
+        fuel_type = vehicle_data.get("fuel_type") or vehicle_data.get("engine_type", "Diesel")
+        results.append({
+            "vehicle_id": str(vehicle_data.get("vehicle_id", "V001")),
+            "route_id": str(route_data.get("route_id", "R001")),
+            "predicted_fuel_l": fuel_l,
+            "fuel_lower_l": round(float(max(0.1, fuel_l - uncertainty_l)), 2),
+            "fuel_upper_l": round(float(fuel_l + uncertainty_l), 2),
+            "uncertainty_l": uncertainty_l,
+            "uncertainty_pct": round(float((uncertainty_l / max(0.1, fuel_l)) * 100.0), 1),
+            "risk_adjusted_fuel_l": round(float(fuel_l + lam * uncertainty_l), 2),
+            "estimated_co2_kg": estimate_co2(fuel_l, fuel_type=fuel_type),
+            "confidence_level": confidence_level,
+        })
+    return results
+
 def create_assignment(
     vehicle_id: str,
     route_id: str,
