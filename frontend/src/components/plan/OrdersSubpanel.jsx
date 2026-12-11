@@ -2,7 +2,6 @@ import React, { useState } from 'react'
 
 export default function OrdersSubpanel({
   orders = [],
-  scenario = 'normal',
   onAddOrder,
   onCopyOrders,
   onUnscheduleOrders,
@@ -139,11 +138,6 @@ export default function OrdersSubpanel({
                       <td className="mono">{o.dur} min</td>
                       <td className="mono">
                         {o.route}
-                        {o.route === 'R06' && scenario === 'normal' && (
-                          <span style={{ color: 'var(--accent-amber)', marginLeft: '6px', fontSize: '10px' }}>
-                            (peak only)
-                          </span>
-                        )}
                       </td>
                     </tr>
                   ))

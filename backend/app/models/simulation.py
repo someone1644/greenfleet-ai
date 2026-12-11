@@ -67,7 +67,7 @@ class BenchmarkComparison(BaseModel):
     fuel_saved_pct: float = Field(..., description="Percentage fuel reduction achieved")
     co2_reduced_kg: float = Field(..., description="Total estimated CO2 reduction in kg")
     co2_reduced_pct: float = Field(..., description="Percentage CO2 reduction achieved")
-    cost_saved: float = Field(..., description="Total operating cost savings in $")
+    cost_saved: float = Field(..., description="Total operating cost savings (INR)")
     cost_saved_pct: float = Field(..., description="Percentage cost savings achieved")
     inefficient_assignments_reduced: int = Field(..., description="Reduction in inefficient vehicle-route pairings")
 

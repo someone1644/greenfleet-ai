@@ -167,7 +167,7 @@ class MetricReport(BaseModel):
     avg_efficiency_km_per_l: float
     routes_completed: int
     unassigned_count: int
-    total_cost_usd: float
+    total_fuel_cost_inr: float = Field(..., description="Fuel spend in INR at configured per-fuel prices")
 
 
 class SimulationRunResponse(BaseModel):

@@ -1,6 +1,6 @@
 import React from 'react'
 
-export default function WhyModal({ isOpen, onClose, explanation, vehicleId, loading }) {
+export default function WhyModal({ isOpen, onClose, explanation, error, vehicleId, loading }) {
   if (!isOpen) return null
 
   const target = explanation?.target
@@ -27,6 +27,10 @@ export default function WhyModal({ isOpen, onClose, explanation, vehicleId, load
               <span className="btn-spinner" style={{ display: 'inline-block', width: 24, height: 24 }}></span>
               <p>Computing deterministic 5-factor explanation &amp; conformal uncertainty bounds…</p>
             </div>
+          ) : error ? (
+            <div className="modal-loading">
+              <p>Could not load the explanation for {vehicleId}: {error}</p>
+            </div>
           ) : explanation ? (
             <div className="why-content">
               {/* Summary Verdict */}
@@ -47,7 +51,7 @@ export default function WhyModal({ isOpen, onClose, explanation, vehicleId, load
                 <div className="why-metric-grid">
                   <div className="why-metric-card">
                     <span className="why-metric-label">Expected Fuel (ML Point Estimate)</span>
-                    <span className="why-metric-val">{target?.predicted_fuel_l?.toFixed(1) || '11.5'} L</span>
+                    <span className="why-metric-val">{target?.predicted_fuel_l?.toFixed(1) ?? '—'} L</span>
                     <span className="why-metric-sub">LightGBM physical estimate</span>
                   </div>
 
@@ -68,14 +72,14 @@ export default function WhyModal({ isOpen, onClose, explanation, vehicleId, load
                   <div className="why-metric-card">
                     <span className="why-metric-label">Risk-Adjusted Fuel (QUBO Cost)</span>
                     <span className="why-metric-val text-amber">
-                      {target?.risk_adjusted_fuel_l?.toFixed(1) || '12.4'} L
+                      {target?.risk_adjusted_fuel_l?.toFixed(1) ?? '—'} L
                     </span>
                     <span className="why-metric-sub">Objective surrogate input</span>
                   </div>
                 </div>
 
                 <div className="why-footnote">
-                  <b>Note:</b> Direct CO₂ ({target?.estimated_co2_kg?.toFixed(1) || '30.8'} kg) is calculated from expected physical fuel ({target?.predicted_fuel_l?.toFixed(1) || '11.5'} L). QUBO optimization penalizes prediction uncertainty ({target?.risk_adjusted_fuel_l?.toFixed(1) || '12.4'} L at λ={riskCtx?.risk_aversion_lambda ?? 0.5}).
+                  <b>Note:</b> Direct CO₂ ({target?.estimated_co2_kg?.toFixed(1) ?? '—'} kg) is calculated from expected physical fuel ({target?.predicted_fuel_l?.toFixed(1) ?? '—'} L). QUBO optimization penalizes prediction uncertainty ({target?.risk_adjusted_fuel_l?.toFixed(1) ?? '—'} L at λ={riskCtx?.risk_aversion_lambda ?? 0.5}).
                 </div>
               </div>
 
@@ -85,30 +89,30 @@ export default function WhyModal({ isOpen, onClose, explanation, vehicleId, load
                   <span className="why-num">2</span>
                   <h3>5-Factor Suitability Breakdown</h3>
                   <span className="why-score-badge">
-                    Score: {target?.overall_suitability_score?.toFixed(1) || '88.4'} / 100
+                    Score: {target?.overall_suitability_score?.toFixed(1) ?? '—'} / 100
                   </span>
                 </div>
 
                 <div className="factor-bar-list">
                   <div className="factor-row">
-                    <div className="factor-label"><span>Capacity Fit</span><b>{target?.breakdown?.capacity_match?.toFixed(0) || '95'}%</b></div>
-                    <div className="factor-track"><div className="factor-fill fill-green" style={{ width: `${target?.breakdown?.capacity_match || 95}%` }}></div></div>
+                    <div className="factor-label"><span>Capacity Fit</span><b>{target?.breakdown?.capacity_match?.toFixed(0) ?? '—'}%</b></div>
+                    <div className="factor-track"><div className="factor-fill fill-green" style={{ width: `${target?.breakdown?.capacity_match || 0}%` }}></div></div>
                   </div>
                   <div className="factor-row">
-                    <div className="factor-label"><span>Fuel Efficiency</span><b>{target?.breakdown?.fuel_efficiency?.toFixed(0) || '85'}%</b></div>
-                    <div className="factor-track"><div className="factor-fill fill-green" style={{ width: `${target?.breakdown?.fuel_efficiency || 85}%` }}></div></div>
+                    <div className="factor-label"><span>Fuel Efficiency</span><b>{target?.breakdown?.fuel_efficiency?.toFixed(0) ?? '—'}%</b></div>
+                    <div className="factor-track"><div className="factor-fill fill-green" style={{ width: `${target?.breakdown?.fuel_efficiency || 0}%` }}></div></div>
                   </div>
                   <div className="factor-row">
-                    <div className="factor-label"><span>Distance Match</span><b>{target?.breakdown?.distance_suitability?.toFixed(0) || '85'}%</b></div>
-                    <div className="factor-track"><div className="factor-fill fill-green" style={{ width: `${target?.breakdown?.distance_suitability || 85}%` }}></div></div>
+                    <div className="factor-label"><span>Distance Match</span><b>{target?.breakdown?.distance_suitability?.toFixed(0) ?? '—'}%</b></div>
+                    <div className="factor-track"><div className="factor-fill fill-green" style={{ width: `${target?.breakdown?.distance_suitability || 0}%` }}></div></div>
                   </div>
                   <div className="factor-row">
-                    <div className="factor-label"><span>Traffic Resilience</span><b>{target?.breakdown?.traffic_resilience?.toFixed(0) || '88'}%</b></div>
-                    <div className="factor-track"><div className="factor-fill fill-green" style={{ width: `${target?.breakdown?.traffic_resilience || 88}%` }}></div></div>
+                    <div className="factor-label"><span>Traffic Resilience</span><b>{target?.breakdown?.traffic_resilience?.toFixed(0) ?? '—'}%</b></div>
+                    <div className="factor-track"><div className="factor-fill fill-green" style={{ width: `${target?.breakdown?.traffic_resilience || 0}%` }}></div></div>
                   </div>
                   <div className="factor-row">
-                    <div className="factor-label"><span>Availability</span><b>{target?.breakdown?.availability?.toFixed(0) || '100'}%</b></div>
-                    <div className="factor-track"><div className="factor-fill fill-green" style={{ width: `${target?.breakdown?.availability || 100}%` }}></div></div>
+                    <div className="factor-label"><span>Availability</span><b>{target?.breakdown?.availability?.toFixed(0) ?? '—'}%</b></div>
+                    <div className="factor-track"><div className="factor-fill fill-green" style={{ width: `${target?.breakdown?.availability || 0}%` }}></div></div>
                   </div>
                 </div>
               </div>
@@ -135,30 +139,30 @@ export default function WhyModal({ isOpen, onClose, explanation, vehicleId, load
                       <tbody>
                         <tr>
                           <td>Suitability Score</td>
-                          <td><b>{target?.overall_suitability_score?.toFixed(1) || '88.4'}</b></td>
-                          <td>{alt.overall_suitability_score?.toFixed(1) || '71.2'}</td>
+                          <td><b>{target?.overall_suitability_score?.toFixed(1) ?? '—'}</b></td>
+                          <td>{alt.overall_suitability_score?.toFixed(1) ?? '—'}</td>
                           <td className="text-green font-bold">
                             {alt.delta_score === 0 ? 'Tie' : (alt.delta_score > 0 ? `+${alt.delta_score.toFixed(1)}` : `${alt.delta_score.toFixed(1)}`)}
                           </td>
                         </tr>
                         <tr>
                           <td>QUBO Optimization Cost</td>
-                          <td><b>{target?.assignment_cost?.toFixed(1) || '28.4'}</b></td>
-                          <td>{alt.assignment_cost?.toFixed(1) || '39.1'}</td>
+                          <td><b>{target?.assignment_cost?.toFixed(1) ?? '—'}</b></td>
+                          <td>{alt.assignment_cost?.toFixed(1) ?? '—'}</td>
                           <td className="text-green font-bold">Lower Cost Preference</td>
                         </tr>
                         <tr>
                           <td>Fuel Consumption</td>
-                          <td><b>{target?.predicted_fuel_l?.toFixed(1) || '11.5'} L</b></td>
-                          <td>{alt.predicted_fuel_l?.toFixed(1) || '15.2'} L</td>
+                          <td><b>{target?.predicted_fuel_l?.toFixed(1) ?? '—'} L</b></td>
+                          <td>{alt.predicted_fuel_l?.toFixed(1) ?? '—'} L</td>
                           <td className="text-green font-bold">
                             {alt.delta_fuel_l > 0 ? `+${alt.delta_fuel_l.toFixed(1)} L saved` : `${Math.abs(alt.delta_fuel_l || 0).toFixed(1)} L (Payload matched)`}
                           </td>
                         </tr>
                         <tr>
                           <td>Direct CO₂</td>
-                          <td><b>{target?.estimated_co2_kg?.toFixed(1) || '30.8'} kg</b></td>
-                          <td>{alt.estimated_co2_kg?.toFixed(1) || '40.2'} kg</td>
+                          <td><b>{target?.estimated_co2_kg?.toFixed(1) ?? '—'} kg</b></td>
+                          <td>{alt.estimated_co2_kg?.toFixed(1) ?? '—'} kg</td>
                           <td className="text-green font-bold">
                             {alt.delta_co2_kg > 0 ? `+${alt.delta_co2_kg.toFixed(1)} kg avoided` : `${Math.abs(alt.delta_co2_kg || 0).toFixed(1)} kg (Global Optimum)`}
                           </td>

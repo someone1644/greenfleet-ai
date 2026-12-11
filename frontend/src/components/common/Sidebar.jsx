@@ -146,9 +146,9 @@ export default function Sidebar({
 
       {/* Sidebar Footer with Status Pills */}
       <div className="sidebar-footer">
-        <div className="status-pill" data-state={scenario === 'peak' ? 'peak' : 'normal'}>
+        <div className="status-pill" data-state={scenario === 'normal' ? 'normal' : 'peak'}>
           <span className="status-dot"></span>
-          <span className="status-label">Scenario · <strong>{scenario === 'peak' ? 'Peak Demand' : 'Normal Demand'}</strong></span>
+          <span className="status-label">Scenario · <strong>{scenario === 'peak' ? 'Peak Demand' : scenario === 'traffic' ? 'High Traffic' : 'Normal Demand'}</strong></span>
         </div>
         <div className="status-pill" data-state={isRunning ? 'running' : (isOptimized ? 'optimised' : 'idle')}>
           <span className="status-dot"></span>

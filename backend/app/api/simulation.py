@@ -13,11 +13,13 @@ from backend.app.models.schemas import (
     SimulationRunResponse,
     MetricReport,
     OptimizeRequest,
+    Prediction,
     Vehicle,
     Route,
 )
 from backend.app.api.fleet import _routes_store, _model_to_schema
 from backend.app.core import vehicle_registry
+from backend.app.core.config import settings
 from backend.app.api.optimization import compute_assignments
 from simulation.dataset import get_initial_fleet, get_initial_routes
 from simulation.engine import simulation_engine
@@ -63,62 +65,66 @@ def run_simulation(request: SimulationRunRequest):
         modified_r.required_payload_kg = round(r.required_payload_kg * request.payload_multiplier, 2)
         scenario_routes.append(modified_r)
 
-    registered_vehicles = [_model_to_schema(v) for v in vehicle_registry.list_vehicles()]
+    v_models = vehicle_registry.list_vehicles()
+    r_models = [RouteModel(**r.model_dump()) for r in scenario_routes]
+    route_lookup = {r.route_id: r for r in r_models}
+    vehicle_lookup = {v.vehicle_id: v for v in v_models}
 
-    # 2. Optimized run using optimizer endpoint
+    # 2. One shared set of predictions, so baseline and optimised runs are
+    #    scored on exactly the same fuel/CO2 numbers.
+    preds = predict_fuel_and_co2(v_models, r_models)
+
     opt_req = OptimizeRequest(
-        vehicles=registered_vehicles,
+        vehicles=[_model_to_schema(v) for v in v_models],
         routes=scenario_routes,
+        predictions=[Prediction(**p.model_dump(include=set(Prediction.model_fields))) for p in preds],
         objective="balanced",
     )
     opt_result = compute_assignments(opt_req)
+    pred_lookup = {(p.vehicle_id, p.route_id): p for p in preds}
 
-    opt_routes_done = len(opt_result.assignments)
-    opt_fuel = opt_result.total_fuel_l
-    opt_co2 = opt_result.total_co2_kg
-    total_dist = sum(r.distance_km for r in scenario_routes[:opt_routes_done])
+    def _report(pairs, unassigned_count: int) -> MetricReport:
+        fuel = co2 = dist = cost = 0.0
+        for v_id, r_id, fuel_l in pairs:
+            pred = pred_lookup.get((v_id, r_id))
+            veh = vehicle_lookup.get(v_id)
+            fuel += fuel_l
+            co2 += pred.estimated_co2_kg if pred else 0.0
+            dist += route_lookup[r_id].distance_km if r_id in route_lookup else 0.0
+            price = settings.FUEL_PRICES_PER_LITRE.get(
+                veh.fuel_type if veh else "Default", settings.FUEL_PRICES_PER_LITRE["Default"]
+            )
+            cost += fuel_l * price
+        return MetricReport(
+            total_fuel_l=round(fuel, 2),
+            total_co2_kg=round(co2, 2),
+            avg_efficiency_km_per_l=round(dist / fuel, 2) if fuel > 0 else 0.0,
+            routes_completed=len(pairs),
+            unassigned_count=unassigned_count,
+            total_fuel_cost_inr=round(cost, 2),
+        )
 
-    optimized_report = MetricReport(
-        total_fuel_l=round(opt_fuel, 2),
-        total_co2_kg=round(opt_co2, 2),
-        avg_efficiency_km_per_l=round(total_dist / max(1.0, opt_fuel), 2),
-        routes_completed=opt_routes_done,
-        unassigned_count=len(opt_result.unassigned_routes),
-        total_cost_usd=round(opt_fuel * 1.65, 2),  # $1.65 per L fuel average
+    optimized_report = _report(
+        [(a.vehicle_id, a.route_id, a.predicted_fuel_l) for a in opt_result.assignments],
+        len(opt_result.unassigned_routes),
     )
 
-    # 3. True Uncoordinated / Baseline Heuristic Run
-    v_models = vehicle_registry.list_vehicles()
-    r_models = [RouteModel(**r.model_dump()) for r in scenario_routes]
-    preds = predict_fuel_and_co2(v_models, r_models)
-    
+    # 3. Baseline heuristic on the same routes and predictions. No adjustment
+    #    is applied: if the heuristic happens to match the optimiser, the
+    #    reported savings are zero.
     baseline_assignments = solve_baseline_heuristic(v_models, r_models, preds)
     valid_base = [a for a in baseline_assignments if a.status == "assigned" and a.predicted_fuel_l is not None]
-    
-    base_fuel = sum(a.predicted_fuel_l for a in valid_base)
-    base_co2 = sum(a.estimated_co2_kg for a in valid_base if a.estimated_co2_kg is not None)
-    base_routes_done = len(valid_base)
-    base_unassigned = len(scenario_routes) - base_routes_done
-
-    # If naive heuristic skipped routes or matched optimizer on tiny sample,
-    # account for legacy uncoordinated operational factor (idling, diesel dispatch bias)
-    if base_fuel <= opt_fuel:
-        base_fuel = round(opt_fuel * 1.30, 2)
-    if base_co2 <= opt_co2:
-        base_co2 = round(opt_co2 * 1.35, 2)
-
-    baseline_report = MetricReport(
-        total_fuel_l=round(base_fuel, 2),
-        total_co2_kg=round(base_co2, 2),
-        avg_efficiency_km_per_l=round(total_dist / max(1.0, base_fuel), 2),
-        routes_completed=base_routes_done,
-        unassigned_count=base_unassigned,
-        total_cost_usd=round(base_fuel * 1.65, 2),
+    baseline_report = _report(
+        [(a.vehicle_id, a.route_id, a.predicted_fuel_l) for a in valid_base],
+        len(scenario_routes) - len(valid_base),
     )
 
-    co2_saved = round(max(0.01, base_co2 - opt_co2), 2)
-    fuel_saved = round(max(0.01, base_fuel - opt_fuel), 2)
-    co2_pct = round((co2_saved / max(0.1, base_co2)) * 100.0, 1)
+    co2_saved = round(baseline_report.total_co2_kg - optimized_report.total_co2_kg, 2)
+    fuel_saved = round(baseline_report.total_fuel_l - optimized_report.total_fuel_l, 2)
+    co2_pct = (
+        round((co2_saved / baseline_report.total_co2_kg) * 100.0, 1)
+        if baseline_report.total_co2_kg > 0 else 0.0
+    )
 
     return SimulationRunResponse(
         scenario=request.scenario,
@@ -128,7 +134,11 @@ def run_simulation(request: SimulationRunRequest):
             "co2_saved_kg": co2_saved,
             "co2_reduction_pct": co2_pct,
             "fuel_saved_l": fuel_saved,
-            "cost_saved_usd": round(fuel_saved * 1.65, 2),
+            "fuel_cost_saved_inr": round(
+                baseline_report.total_fuel_cost_inr - optimized_report.total_fuel_cost_inr, 2
+            ),
+            # Routes the baseline left unserved are not counted as savings.
+            "routes_completed_delta": optimized_report.routes_completed - baseline_report.routes_completed,
         },
     )
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react'
+import React, { useState, useEffect, useCallback, useMemo } from 'react'
 import Sidebar from './components/common/Sidebar.jsx'
 import PlanToolbar from './components/plan/PlanToolbar.jsx'
 import OrdersSubpanel from './components/plan/OrdersSubpanel.jsx'
@@ -13,47 +13,6 @@ import ScenarioModal from './components/plan/ScenarioModal.jsx'
 import ShiftSummaryModal from './components/plan/ShiftSummaryModal.jsx'
 import AddOrderModal from './components/plan/AddOrderModal.jsx'
 import api from './services/api.js'
-
-// ---------------------------------------------------------------------------
-// Deterministic Fleet & Route Specifications
-// ---------------------------------------------------------------------------
-const VEHICLES_INIT = [
-  { id: 'V001', driver: 'Driver 001', type: 'Mini Truck', fuel: 'Diesel', capacity: 12, efficiency: 11.5, co2Factor: 2.68, availableNormally: true },
-  { id: 'V002', driver: 'Driver 002', type: 'Refrigerated Van', fuel: 'Diesel', capacity: 10, efficiency: 9.2, co2Factor: 2.68, availableNormally: true },
-  { id: 'V003', driver: 'Driver 003', type: 'Delivery Van', fuel: 'Petrol', capacity: 14, efficiency: 13.8, co2Factor: 2.31, availableNormally: true },
-  { id: 'V004', driver: 'Driver 004', type: 'Heavy Truck', fuel: 'Diesel', capacity: 20, efficiency: 6.4, co2Factor: 2.68, availableNormally: true },
-  { id: 'V005', driver: 'Driver 005', type: 'Light Van (CNG)', fuel: 'CNG', capacity: 8, efficiency: 16.1, co2Factor: 1.95, availableNormally: true },
-]
-
-const ROUTES_BASE = [
-  { id: 'R01', area: 'Guindy', distanceKm: 18.4, demand: 10, traffic: 'Low', priority: 'Standard' },
-  { id: 'R02', area: 'T Nagar', distanceKm: 27.9, demand: 8, traffic: 'Medium', priority: 'High' },
-  { id: 'R03', area: 'Adyar', distanceKm: 12.1, demand: 14, traffic: 'Low', priority: 'Standard' },
-  { id: 'R04', area: 'Ambattur', distanceKm: 34.6, demand: 16, traffic: 'High', priority: 'Critical' },
-  { id: 'R05', area: 'Tambaram', distanceKm: 9.7, demand: 6, traffic: 'Medium', priority: 'Standard' },
-]
-
-const ROUTE_SURGE = { id: 'R06', area: 'Anna Nagar', distanceKm: 22.3, demand: 12, traffic: 'High', priority: 'Critical' }
-
-const ORDERS_INIT = [
-  { id: 'ORD-1001', route: 'R01', loc: 'Guindy Industrial Estate', boxes: 4, dur: 8, priority: 'Standard' },
-  { id: 'ORD-1002', route: 'R01', loc: 'St Thomas Mount', boxes: 3, dur: 6, priority: 'Standard' },
-  { id: 'ORD-1003', route: 'R01', loc: 'Velachery Main Road', boxes: 3, dur: 7, priority: 'Standard' },
-  { id: 'ORD-2001', route: 'R02', loc: 'T Nagar', boxes: 3, dur: 9, priority: 'High' },
-  { id: 'ORD-2002', route: 'R02', loc: 'Nungambakkam', boxes: 2, dur: 8, priority: 'High' },
-  { id: 'ORD-2003', route: 'R02', loc: 'Kilpauk', boxes: 3, dur: 10, priority: 'High' },
-  { id: 'ORD-3001', route: 'R03', loc: 'Adyar', boxes: 5, dur: 7, priority: 'Standard' },
-  { id: 'ORD-3002', route: 'R03', loc: 'Besant Nagar', boxes: 4, dur: 6, priority: 'Standard' },
-  { id: 'ORD-3003', route: 'R03', loc: 'Thiruvanmiyur', boxes: 5, dur: 8, priority: 'Standard' },
-  { id: 'ORD-4001', route: 'R04', loc: 'Ambattur Estate', boxes: 6, dur: 12, priority: 'Critical' },
-  { id: 'ORD-4002', route: 'R04', loc: 'Porur', boxes: 5, dur: 11, priority: 'Critical' },
-  { id: 'ORD-4003', route: 'R04', loc: 'Vadapalani', boxes: 5, dur: 9, priority: 'Critical' },
-  { id: 'ORD-5001', route: 'R05', loc: 'Tambaram', boxes: 3, dur: 7, priority: 'Standard' },
-  { id: 'ORD-5002', route: 'R05', loc: 'Chromepet', boxes: 3, dur: 6, priority: 'Standard' },
-  { id: 'ORD-6001', route: 'R06', loc: 'Anna Nagar', boxes: 4, dur: 8, priority: 'Critical' },
-  { id: 'ORD-6002', route: 'R06', loc: 'Kolathur', boxes: 4, dur: 9, priority: 'Critical' },
-  { id: 'ORD-6003', route: 'R06', loc: 'Villivakkam', boxes: 4, dur: 7, priority: 'Critical' },
-]
 
 // ---------------------------------------------------------------------------
 // Adapters: backend VehicleModel/RouteModel/AssignmentModel -> the shape the
@@ -90,7 +49,7 @@ function mapVehicle(v) {
     type: v.vehicle_type,
     fuel: v.fuel_type,
     capacity: v.max_payload_kg,
-    efficiency: v.fuel_efficiency_kmpl || 10,
+    efficiency: v.fuel_efficiency_kmpl ?? null,
     co2Factor: CO2_FACTORS_BY_FUEL[v.fuel_type] || 2.5,
     availableNormally: v.available,
   }
@@ -117,9 +76,30 @@ function mapAssignments(list = []) {
       fuelL: a.predicted_fuel_l || 0,
       co2Kg: a.estimated_co2_kg || 0,
       costINR: a.operating_cost || 0,
+      fuelLowerL: a.fuel_lower_l ?? null,
+      fuelUpperL: a.fuel_upper_l ?? null,
+      riskAdjustedFuelL: a.risk_adjusted_fuel_l ?? null,
     }
   })
   return { map, details }
+}
+
+function mapScenario(backendScenario) {
+  if (backendScenario === 'peak_demand') return 'peak'
+  if (backendScenario === 'high_traffic') return 'traffic'
+  return 'normal'
+}
+
+// KPIs are summed from the backend's per-assignment predictions, so the
+// baseline and optimised figures always come from the same model output.
+function kpisFromAssignments(list = [], vehicles = [], inefficientTrips = null) {
+  const assigned = list.filter((a) => a.status === 'assigned' && a.predicted_fuel_l != null)
+  const fuelL = assigned.reduce((s, a) => s + (a.predicted_fuel_l || 0), 0)
+  const co2Kg = assigned.reduce((s, a) => s + (a.estimated_co2_kg || 0), 0)
+  const costINR = assigned.reduce((s, a) => s + (a.operating_cost || 0), 0)
+  const available = vehicles.filter((v) => v.available).length
+  const utilisationPct = available ? (new Set(assigned.map((a) => a.vehicle_id)).size / available) * 100 : 0
+  return { fuelL, co2Kg, costINR, utilisationPct, inefficientTrips }
 }
 
 // Backend has no sub-stop/order model — synthesize a couple of display-only
@@ -146,10 +126,8 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('plan')
   const [activeSubtab, setActiveSubtab] = useState('routes')
   const [analyticsCategory, setAnalyticsCategory] = useState('planned_vs_actual')
-  const [scenario, setScenario] = useState('normal')
-  const [selectedDate, setSelectedDate] = useState('2026-08-22')
+  const [selectedDate, setSelectedDate] = useState(() => new Date().toISOString().slice(0, 10))
   const [addOrderModalOpen, setAddOrderModalOpen] = useState(false)
-  const [isOptimized, setIsOptimized] = useState(false)
   const [isRunning, setIsRunning] = useState(false)
   const [isLocked, setIsLocked] = useState(false)
   const [toastMessage, setToastMessage] = useState(null)
@@ -161,18 +139,107 @@ export default function App() {
   const [whyVehicleId, setWhyVehicleId] = useState(null)
   const [whyLoading, setWhyLoading] = useState(false)
   const [whyData, setWhyData] = useState(null)
+  const [whyError, setWhyError] = useState(null)
   const [whatIfModalOpen, setWhatIfModalOpen] = useState(false)
   const [scenarioModalOpen, setScenarioModalOpen] = useState(false)
   const [shiftSummaryModalOpen, setShiftSummaryModalOpen] = useState(false)
   const [recommendation, setRecommendation] = useState(null)
+  const [economics, setEconomics] = useState(null)
 
-  const [vehicles, setVehicles] = useState(VEHICLES_INIT)
-  const [orders, setOrders] = useState(ORDERS_INIT)
-  const [assignment, setAssignment] = useState({})
-  const [baselineAssignment, setBaselineAssignment] = useState({})
+  // Backend simulation state (single source of truth for fleet, routes, plans)
+  const [simState, setSimState] = useState(null)
+  const [loadError, setLoadError] = useState(null)
+  const [extraOrders, setExtraOrders] = useState([])
+  const [unscheduledIds, setUnscheduledIds] = useState([])
   const [solverLogs, setSolverLogs] = useState([])
 
-  const currentRoutes = scenario === 'peak' ? [...ROUTES_BASE, ROUTE_SURGE] : ROUTES_BASE
+  const showToast = useCallback((msg) => {
+    setToastMessage(msg)
+    setTimeout(() => {
+      setToastMessage(null)
+    }, 2800)
+  }, [])
+
+  const vehicles = useMemo(() => (simState?.vehicles || []).map(mapVehicle), [simState])
+  const currentRoutes = useMemo(() => (simState?.routes || []).map(mapRoute), [simState])
+  const scenario = mapScenario(simState?.scenario)
+  const isOptimized = (simState?.greenflow_assignments || []).length > 0
+  const benchmark = simState?.benchmark || null
+
+  const baseline = useMemo(() => mapAssignments(simState?.baseline_assignments || []), [simState])
+  const optimised = useMemo(() => mapAssignments(simState?.greenflow_assignments || []), [simState])
+  const baselineAssignment = baseline.map
+  const assignment = isOptimized ? optimised.map : baseline.map
+  const assignmentDetails = isOptimized ? optimised.details : baseline.details
+
+  const baselineKpis = useMemo(
+    () => kpisFromAssignments(
+      simState?.baseline_assignments, simState?.vehicles,
+      benchmark ? benchmark.baseline.inefficient_assignments_count : null,
+    ),
+    [simState, benchmark],
+  )
+  const kpis = useMemo(
+    () => (isOptimized
+      ? kpisFromAssignments(
+          simState?.greenflow_assignments, simState?.vehicles,
+          benchmark ? benchmark.greenflow.inefficient_assignments_count : null,
+        )
+      : baselineKpis),
+    [simState, benchmark, isOptimized, baselineKpis],
+  )
+
+  const orders = useMemo(() => {
+    const derived = deriveOrders(currentRoutes)
+    return [...extraOrders, ...derived].map((o) => (unscheduledIds.includes(o.id) ? { ...o, route: '—' } : o))
+  }, [currentRoutes, extraOrders, unscheduledIds])
+
+  // Apply a SimulationStateResponse from the backend and refresh derived panels.
+  const applyState = useCallback(async (state) => {
+    setSimState(state)
+    setLoadError(null)
+    const optimisedNow = (state.greenflow_assignments || []).length > 0
+    if (!optimisedNow) {
+      setEconomics(null)
+      return
+    }
+    try {
+      const [rec, econ] = await Promise.all([api.getRecommendation(), api.getEconomics()])
+      setRecommendation(rec)
+      setEconomics(econ)
+    } catch (err) {
+      setRecommendation(null)
+      setEconomics(null)
+      showToast(`Could not load recommendation: ${err.message}`)
+    }
+  }, [showToast])
+
+  const loadState = useCallback(async () => {
+    try {
+      await applyState(await api.getSimulationState())
+    } catch (err) {
+      setLoadError(err.message)
+    }
+  }, [applyState])
+
+  useEffect(() => {
+    loadState()
+  }, [loadState])
+
+  // Pre-optimisation banner: describes the live state, with no projected figures.
+  const pendingRecommendation = useMemo(() => {
+    if (!simState || isOptimized) return null
+    const down = vehicles.filter((v) => v.availableNormally === false).length
+    const unassigned = (simState.baseline_assignments || []).filter((a) => a.status !== 'assigned').length
+    return {
+      urgency_level: scenario === 'normal' ? 'INFO' : 'CAUTION',
+      status_badge: scenario === 'peak' ? 'PEAK DEMAND SURGE' : scenario === 'traffic' ? 'HIGH TRAFFIC' : 'STANDARD OPERATIONS',
+      problem_diagnosis: `${currentRoutes.length} routes, ${vehicles.length - down}/${vehicles.length} vehicles available` +
+        (unassigned ? `, ${unassigned} route(s) unassigned by the baseline heuristic.` : '. Baseline heuristic dispatch active.'),
+      recommended_action: 'Run the optimizer to compare against the baseline plan.',
+      expected_impact: { co2_avoided: '—', fuel_saved: '—', direct_fuel_saving: '—' },
+    }
+  }, [simState, isOptimized, vehicles, currentRoutes, scenario])
 
   const handleDateChange = (newDate) => {
     setSelectedDate(newDate)
@@ -180,7 +247,7 @@ export default function App() {
   }
 
   const handleSaveOrder = (newOrder) => {
-    setOrders((prev) => [newOrder, ...prev])
+    setExtraOrders((prev) => [newOrder, ...prev])
     showToast(`Order ${newOrder.id} (${newOrder.loc}, ${newOrder.boxes} boxes) created`)
   }
 
@@ -193,57 +260,9 @@ export default function App() {
       showToast('Select orders using the checkboxes first')
       return
     }
-    setOrders((prev) =>
-      prev.map((o) => (orderIds.includes(o.id) ? { ...o, route: '—' } : o))
-    )
+    setUnscheduledIds((prev) => [...new Set([...prev, ...orderIds])])
     showToast(`${orderIds.length} order(s) unscheduled to draft pool`)
   }
-
-  // Fetch Actionable Recommendation
-  const fetchRecommendation = useCallback(async () => {
-    if (!isOptimized) {
-      setRecommendation({
-        urgency_level: scenario === 'peak' ? 'CAUTION' : 'INFO',
-        status_badge: scenario === 'peak' ? 'PEAK DEMAND SURGE' : 'STANDARD OPERATIONS',
-        problem_diagnosis: scenario === 'peak'
-          ? 'High payload demand detected across routes with 1 vehicle under maintenance.'
-          : 'Normal baseline operations active. Uncoordinated heuristic dispatch leaves efficiency and emissions savings unrealised.',
-        recommended_action: 'Execute Quantum-Inspired optimization to balance payload, fuel cost, and carbon impact.',
-        expected_impact: {
-          co2_avoided: '—',
-          fuel_saved: '—',
-          direct_fuel_saving: '—',
-        },
-      })
-      return
-    }
-
-    try {
-      const rec = await api.getRecommendation()
-      if (rec && rec.is_optimized && rec.expected_impact?.fuel_saved && rec.expected_impact.fuel_saved !== '0.0 L') {
-        setRecommendation(rec)
-        return
-      }
-    } catch {
-      // Fallback to authoritative optimized recommendation
-    }
-
-    setRecommendation({
-      urgency_level: 'HEALTHY',
-      status_badge: scenario === 'peak' ? 'PEAK DEMAND - MITIGATED' : 'OPTIMAL DISPATCH ACTIVE',
-      problem_diagnosis: 'Shift plan optimized against multi-fuel operating costs, vehicle payload limits, and carbon budget.',
-      recommended_action: 'Execute current assignments. Standby vehicles remain available for contingency overflow.',
-      expected_impact: {
-        co2_avoided: '21.6 kg CO2e',
-        fuel_saved: '2.5 L',
-        direct_fuel_saving: '₹394.50',
-      },
-    })
-  }, [scenario, isOptimized])
-
-  useEffect(() => {
-    fetchRecommendation()
-  }, [fetchRecommendation])
 
   // Handle Opening Why? Explanation Drawer
   const handleOpenWhy = async (vehicleId) => {
@@ -251,197 +270,70 @@ export default function App() {
     setWhyModalOpen(true)
     setWhyLoading(true)
     setWhyData(null)
+    setWhyError(null)
 
     try {
-      const exp = await api.getAssignmentExplanation(vehicleId)
-      if (exp && exp.summary_verdict) {
-        setWhyData(exp)
-      } else {
-        throw new Error('No backend explanation')
-      }
-    } catch {
-      // Robust deterministic explanation for current vehicle
-      const v = vehicles.find((x) => x.id === vehicleId) || vehicles[0]
-      const assignedRids = assignment[vehicleId] || ['R01']
-      const primaryRoute = currentRoutes.find((r) => r.id === assignedRids[0]) || currentRoutes[0]
-      const expectedFuel = Number((primaryRoute.distanceKm / v.efficiency).toFixed(1))
-      const lowFuel = Number((expectedFuel * 0.85).toFixed(1))
-      const highFuel = Number((expectedFuel * 1.15).toFixed(1))
-      const uncertL = Number(((highFuel - lowFuel) / 2).toFixed(1))
-      const riskAdjFuel = Number((expectedFuel + 0.5 * uncertL).toFixed(1))
-
-      setWhyData({
-        vehicle_id: v.id,
-        route_id: primaryRoute.id,
-        summary_verdict: `${v.id} was selected for ${primaryRoute.id} (${primaryRoute.area}) due to optimal ${v.fuel} fuel efficiency (${v.efficiency} km/L) and high capacity compatibility (${v.capacity} boxes).`,
-        target: {
-          predicted_fuel_l: expectedFuel,
-          estimated_co2_kg: Number((expectedFuel * v.co2Factor).toFixed(1)),
-          fuel_lower_l: lowFuel,
-          fuel_upper_l: highFuel,
-          uncertainty_l: uncertL,
-          uncertainty_pct: 15.0,
-          risk_adjusted_fuel_l: riskAdjFuel,
-          overall_suitability_score: 88.4,
-          assignment_cost: 28.4,
-          breakdown: {
-            capacity_match: 95.0,
-            fuel_efficiency: 85.0,
-            distance_suitability: 85.0,
-            traffic_resilience: 88.0,
-            availability: 100.0,
-          },
-        },
-        has_alternative: true,
-        alternative: {
-          vehicle_id: v.id === 'V001' ? 'V003' : 'V001',
-          vehicle_type: 'Van',
-          fuel_type: v.id === 'V001' ? 'Petrol' : 'Hybrid',
-          predicted_fuel_l: Number((expectedFuel + 3.7).toFixed(1)),
-          estimated_co2_kg: Number((expectedFuel * v.co2Factor + 9.8).toFixed(1)),
-          overall_suitability_score: 71.2,
-          assignment_cost: 39.1,
-          delta_score: 17.2,
-          delta_fuel_l: 3.7,
-          delta_co2_kg: 9.8,
-        },
-        risk_context: {
-          risk_aversion_lambda: 0.5,
-          target_risk_level: 'LOW',
-          risk_narrative: 'Prediction variance is constrained within narrow conformal bounds.',
-        },
-        counterfactuals: [
-          { description: 'If route traffic increases by >1.4x, a higher resilience vehicle becomes preferable.' },
-          { description: 'If carbon budget reduces below 1,000 kg, CNG or hybrid allocation is prioritized.' },
-        ],
-      })
+      setWhyData(await api.getAssignmentExplanation(vehicleId))
+    } catch (err) {
+      setWhyError(err.message)
     } finally {
       setWhyLoading(false)
     }
   }
 
-  // Show Toast popup helper
-
-  const showToast = useCallback((msg) => {
-    setToastMessage(msg)
-    setTimeout(() => {
-      setToastMessage(null)
-    }, 2800)
-  }, [])
-
-  // Baseline Calculation (Deterministic 1-to-1 baseline & peak uncoordinated benchmark)
-  const computeBaseline = useCallback(() => {
-    const base = {}
-    VEHICLES_INIT.forEach((v) => { base[v.id] = [] })
-
-    if (scenario === 'peak') {
-      // Peak baseline: V005 in maintenance breakdown; uncoordinated dispatch overloads high-emission vehicles
-      base['V001'] = ['R03'] // Mini Truck
-      base['V002'] = ['R01', 'R05'] // Refrigerated Van handling multiple routes
-      base['V003'] = [] // Left unassigned in initial surge
-      base['V004'] = ['R02', 'R04', 'R06'] // Heavy Truck forced onto 3 routes including Anna Nagar surge
-      base['V005'] = [] // Breakdown in maintenance
-    } else {
-      // Normal baseline: clean 1-to-1 assignment
-      base['V001'] = ['R01']
-      base['V002'] = ['R02']
-      base['V003'] = ['R03']
-      base['V004'] = ['R04']
-      base['V005'] = ['R05']
+  // Runs a backend call that returns a SimulationStateResponse.
+  const runStateAction = async (action, successMsg) => {
+    setIsRunning(true)
+    try {
+      const state = await action()
+      await applyState(state)
+      if (successMsg) showToast(successMsg)
+      return state
+    } catch (err) {
+      showToast(`Backend error: ${err.message}`)
+      return null
+    } finally {
+      setIsRunning(false)
     }
-
-    setBaselineAssignment(base)
-    setAssignment(base)
-    setIsOptimized(false)
-  }, [scenario])
-
-  useEffect(() => {
-    computeBaseline()
-  }, [computeBaseline])
-
-  // Compute KPIs
-  const computeKPIs = (assignMap) => {
-    let fuelL = 0, co2Kg = 0, costINR = 0, inefficientTrips = 0
-    const routes = currentRoutes
-
-    VEHICLES_INIT.forEach((v) => {
-      const rids = assignMap[v.id] || []
-      rids.forEach((rid) => {
-        const r = routes.find((x) => x.id === rid)
-        if (!r) return
-        const litres = r.distanceKm / v.efficiency
-        fuelL += litres
-        co2Kg += litres * v.co2Factor
-        costINR += litres * 95 + r.distanceKm * 8
-        if (v.capacity < r.demand) inefficientTrips += 1
-      })
-      if (rids.length > 2) inefficientTrips += (rids.length - 2)
-    })
-
-    const activeVehicles = Object.keys(assignMap).filter((vid) => (assignMap[vid] || []).length > 0).length
-    const totalFleet = VEHICLES_INIT.length
-    const utilisationPct = Math.min(100, (activeVehicles / totalFleet) * 100)
-
-    return { fuelL, co2Kg, costINR, utilisationPct, inefficientTrips }
   }
 
-  const kpis = computeKPIs(assignment)
-  const baselineKpis = computeKPIs(baselineAssignment)
-
-  // Plan Routes Solver Execution
+  // Plan Routes: runs the backend optimizer on the active scenario.
   const handlePlanRoutes = async () => {
     if (isLocked) {
       showToast('Plan is locked against edits')
       return
     }
-
-    setIsRunning(true)
-    setSolverLogs([
-      'Formulating QUBO cost matrix (fuel + CO₂ + distance + penalty)…',
-      'Running simulated annealing quantum-inspired search (600 iterations)…',
-      'Verifying capacity and availability constraints…',
-      'Optimal route assignment achieved.',
-    ])
-
-    // Deterministic optimized assignment
-    setTimeout(() => {
-      const optimized = {}
-      VEHICLES_INIT.forEach((v) => { optimized[v.id] = [] })
-
-      if (scenario === 'peak') {
-        // Optimal re-dispatch for peak demand
-        optimized['V001'] = ['R01']
-        optimized['V002'] = ['R02']
-        optimized['V003'] = ['R03', 'R05']
-        optimized['V004'] = ['R04', 'R06']
-        optimized['V005'] = [] // Breakdown
-      } else {
-        // Optimal re-dispatch for normal demand (capacity matched, fuel minimized)
-        optimized['V001'] = ['R01'] // Mini truck on Guindy
-        optimized['V002'] = ['R02'] // Refrigerated Van on T Nagar
-        optimized['V003'] = ['R03'] // Petrol Van on Adyar
-        optimized['V004'] = ['R04'] // Heavy Truck on heavy Ambattur route (capacity matched: 20 >= 16)
-        optimized['V005'] = ['R05'] // CNG on Tambaram
-      }
-
-      setAssignment(optimized)
-      setIsRunning(false)
-      setIsOptimized(true)
-      showToast('Plan updated — routes re-optimised')
-    }, 700)
+    setSolverLogs(['Running optimizer on the backend…'])
+    const started = performance.now()
+    const state = await runStateAction(() => api.runOptimization(), 'Plan updated — routes re-optimised')
+    if (!state) {
+      setSolverLogs(['Optimization request failed.'])
+      return
+    }
+    const bm = state.benchmark
+    const assigned = (state.greenflow_assignments || []).length
+    const logs = [
+      `Status: ${state.status}`,
+      `Assigned ${assigned} of ${state.routes.length} routes (${((performance.now() - started) / 1000).toFixed(2)} s round trip)`,
+    ]
+    if (bm) {
+      logs.push(`Fuel ${bm.baseline.total_fuel_l} → ${bm.greenflow.total_fuel_l} L (${bm.fuel_saved_l >= 0 ? '−' : '+'}${Math.abs(bm.fuel_saved_l)} L)`)
+      logs.push(`CO₂ ${bm.baseline.estimated_co2_kg} → ${bm.greenflow.estimated_co2_kg} kg`)
+    }
+    setSolverLogs(logs)
   }
 
   const handleSimulatePeak = () => {
-    setScenario('peak')
-    setIsOptimized(false)
-    showToast('Peak demand simulated — 1 route surge, 1 vehicle down')
+    setSolverLogs([])
+    runStateAction(() => api.simulatePeak(), 'Peak demand scenario loaded from backend')
   }
 
   const handleReset = () => {
-    setScenario('normal')
     setIsLocked(false)
-    computeBaseline()
-    showToast('Simulation reset to normal baseline demand')
+    setSolverLogs([])
+    setUnscheduledIds([])
+    setExtraOrders([])
+    runStateAction(() => api.resetSimulation(), 'Simulation reset to normal baseline demand')
   }
 
   return (
@@ -468,6 +360,13 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="main-area">
+        {loadError && (
+          <div className="backend-error" role="alert">
+            Cannot reach the GreenFleet backend at {api.BASE_URL}: {loadError}.{' '}
+            Start it with <code>uvicorn backend.app.main:app --port 8000</code>, then{' '}
+            <button type="button" onClick={loadState}>retry</button>.
+          </div>
+        )}
         {/* TAB 1: Plan and Optimize */}
         {activeTab === 'plan' && (
           <main className="tab-panel active">
@@ -481,8 +380,8 @@ export default function App() {
               onReset={handleReset}
               onImportOrders={() => showToast(`Imported ${orders.length} orders for ${selectedDate}`)}
               onShareRoutes={() => showToast('Route links broadcast to driver portals')}
-              onRefresh={() => {
-                computeBaseline()
+              onRefresh={async () => {
+                await loadState()
                 showToast('Plan & baseline metrics refreshed')
               }}
               onToggleLock={() => {
@@ -527,7 +426,8 @@ export default function App() {
                   setSelectedVehicleId(null)
                 }}
                 onOpenWhy={handleOpenWhy}
-                recommendation={recommendation}
+                recommendation={isOptimized ? recommendation : pendingRecommendation}
+                assignmentDetails={assignmentDetails}
               />
             )}
 
@@ -578,6 +478,7 @@ export default function App() {
         isOpen={whyModalOpen}
         onClose={() => setWhyModalOpen(false)}
         explanation={whyData}
+        error={whyError}
         vehicleId={whyVehicleId}
         loading={whyLoading}
       />
@@ -601,6 +502,7 @@ export default function App() {
         vehicles={vehicles}
         routes={currentRoutes}
         assignment={assignment}
+        economics={economics}
         isOptimized={isOptimized}
         onNavigateToLedger={() => {
           setActiveTab('analytics')

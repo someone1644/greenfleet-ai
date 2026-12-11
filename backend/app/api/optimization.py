@@ -98,6 +98,7 @@ def compute_assignments(request: OptimizeRequest):
         config.co2_weight = 0.5
         config.fuel_weight = 2.0
 
+    solver_label = "classical_baseline"
     try:
         raw_assignments = optimize_routes(
             vehicles=opt_vehicles,
@@ -108,6 +109,7 @@ def compute_assignments(request: OptimizeRequest):
         )
     except Exception:
         # Fallback to quantum-inspired heuristic
+        solver_label = "quantum_inspired"
         raw_assignments = optimize_routes(
             vehicles=opt_vehicles,
             routes=opt_routes,
@@ -127,7 +129,7 @@ def compute_assignments(request: OptimizeRequest):
             uncertainty_l=a.get("uncertainty_l"),
             uncertainty_pct=a.get("uncertainty_pct"),
             risk_adjusted_fuel_l=a.get("risk_adjusted_fuel_l"),
-            status="assigned" if a.get("status") == "assigned" else "assigned",
+            status="assigned",
         )
         for a in raw_assignments
     ]
@@ -141,9 +143,6 @@ def compute_assignments(request: OptimizeRequest):
     pred_lookup = {(p.vehicle_id, p.route_id): p.estimated_co2_kg for p in predictions}
     total_co2 = sum(pred_lookup.get((a.vehicle_id, a.route_id), a.predicted_fuel_l * 2.5) for a in assignments)
 
-    solver_label = "hungarian" if not unassigned_routes else "partial"
-    if assignments:
-        solver_label = raw_assignments[0].get("solver", "quantum_inspired") if raw_assignments else "hungarian"
 
     return OptimizeResponse(
         assignments=assignments,

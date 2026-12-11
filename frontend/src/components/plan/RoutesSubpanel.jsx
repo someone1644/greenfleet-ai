@@ -4,9 +4,7 @@ export default function RoutesSubpanel({
   vehicles = [],
   routes = [],
   assignment = {},
-  baselineAssignment = {},
   isOptimized = false,
-  scenario = 'normal',
   kpis = {},
   baselineKpis = {},
   solverLogs = [],
@@ -16,13 +14,11 @@ export default function RoutesSubpanel({
   onSelectRoute,
   onOpenWhy,
   recommendation = null,
+  assignmentDetails = {},
 }) {
   const [vehicleFilter, setVehicleFilter] = useState('all')
 
-  const isVehicleAvailable = (v) => {
-    if (v.id === 'V005' && scenario === 'peak') return false
-    return v.availableNormally !== false
-  }
+  const isVehicleAvailable = (v) => v.availableNormally !== false
 
   const getVehicleStatusKey = (v) => {
     if (!isVehicleAvailable(v)) return 'maintenance'
@@ -39,7 +35,8 @@ export default function RoutesSubpanel({
   const selectedRoute = selectedRouteId ? routes.find((r) => r.id === selectedRouteId) : null
 
   // Constraint verification evaluation
-  const maxRoutesPerVehicle = scenario === 'peak' ? 2 : 1
+  // The optimizer is one-to-one: each vehicle serves at most one route per shift.
+  const maxRoutesPerVehicle = 1
   const routeCoverage = {}
   routes.forEach((r) => { routeCoverage[r.id] = 0 })
   vehicles.forEach((v) => {
@@ -70,7 +67,7 @@ export default function RoutesSubpanel({
     (assignment[v.id] || []).forEach((rid) => {
       const r = routes.find((x) => x.id === rid)
       if (r && v.capacity < r.demand) {
-        riskyItems.push({ id: v.id, reason: `Under capacity for ${r.id} (${v.capacity} < ${r.demand} boxes)` })
+        riskyItems.push({ id: v.id, reason: `Under capacity for ${r.id} (${v.capacity} < ${r.demand} kg)` })
       }
     })
   })
@@ -79,6 +76,25 @@ export default function RoutesSubpanel({
       riskyItems.push({ id: r.id, reason: 'Route unassigned — no vehicle covers it' })
     }
   })
+
+  // Signed change vs baseline: lower is better for fuel, CO2 and cost.
+  const deltaVsBaseline = (current, base) => {
+    if (!isOptimized || !base) return <span className="kpi-delta neutral">—</span>
+    const pct = ((current - base) / base) * 100
+    if (Math.abs(pct) < 0.05) return <span className="kpi-delta neutral">no change vs baseline</span>
+    return (
+      <span className={`kpi-delta ${pct < 0 ? 'good' : 'bad'}`}>
+        {pct < 0 ? '↓' : '↑'} {Math.abs(pct).toFixed(1)}% vs baseline
+      </span>
+    )
+  }
+  const fuelSavedL = (baselineKpis.fuelL || 0) - (kpis.fuelL || 0)
+
+  const selectedRouteIdForVehicle = selectedVehicleId ? (assignment[selectedVehicleId] || [])[0] : null
+  const selectedPrediction = selectedRouteIdForVehicle
+    ? assignmentDetails[`${selectedVehicleId}:${selectedRouteIdForVehicle}`]
+    : null
+  const fmtL = (x) => (x == null ? '—' : `${Number(x).toFixed(1)} L`)
 
   // SVG Graph Layout Dimensions
   const svgW = 640
@@ -99,11 +115,7 @@ export default function RoutesSubpanel({
             <span className="kpi-value">{(kpis.fuelL || 0).toFixed(1)}</span>
             <span className="kpi-unit">L</span>
           </div>
-          {isOptimized ? (
-            <span className="kpi-delta good">↓ {Math.abs(((kpis.fuelL - baselineKpis.fuelL) / (baselineKpis.fuelL || 1)) * 100).toFixed(1)}% vs baseline</span>
-          ) : (
-            <span className="kpi-delta neutral">—</span>
-          )}
+          {deltaVsBaseline(kpis.fuelL, baselineKpis.fuelL)}
         </div>
 
         {/* Estimated CO2 */}
@@ -113,11 +125,7 @@ export default function RoutesSubpanel({
             <span className="kpi-value">{(kpis.co2Kg || 0).toFixed(1)}</span>
             <span className="kpi-unit">kg</span>
           </div>
-          {isOptimized ? (
-            <span className="kpi-delta good">↓ {Math.abs(((kpis.co2Kg - baselineKpis.co2Kg) / (baselineKpis.co2Kg || 1)) * 100).toFixed(1)}% vs baseline</span>
-          ) : (
-            <span className="kpi-delta neutral">—</span>
-          )}
+          {deltaVsBaseline(kpis.co2Kg, baselineKpis.co2Kg)}
         </div>
 
         {/* Operating Cost */}
@@ -126,11 +134,7 @@ export default function RoutesSubpanel({
           <div className="kpi-value-row">
             <span className="kpi-value">₹{(kpis.costINR || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}</span>
           </div>
-          {isOptimized ? (
-            <span className="kpi-delta good">↓ {Math.abs(((kpis.costINR - baselineKpis.costINR) / (baselineKpis.costINR || 1)) * 100).toFixed(1)}% vs baseline</span>
-          ) : (
-            <span className="kpi-delta neutral">—</span>
-          )}
+          {deltaVsBaseline(kpis.costINR, baselineKpis.costINR)}
         </div>
 
         {/* Fleet Utilisation */}
@@ -149,11 +153,11 @@ export default function RoutesSubpanel({
         <div className="kpi-card">
           <span className="kpi-label">Fuel Volume Saved</span>
           <div className="kpi-value-row">
-            <span className="kpi-value">{isOptimized ? '2.5' : '0.0'}</span>
+            <span className="kpi-value">{isOptimized ? fuelSavedL.toFixed(1) : '—'}</span>
             <span className="kpi-unit">L</span>
           </div>
-          <span className={`kpi-delta ${isOptimized ? 'good' : 'neutral'}`}>
-            {isOptimized ? 'since optimization' : 'run solver to see savings'}
+          <span className={`kpi-delta ${!isOptimized ? 'neutral' : fuelSavedL >= 0 ? 'good' : 'bad'}`}>
+            {isOptimized ? 'vs baseline heuristic' : 'run solver to see savings'}
           </span>
         </div>
 
@@ -161,7 +165,7 @@ export default function RoutesSubpanel({
         <div className="kpi-card">
           <span className="kpi-label">Inefficient Trips</span>
           <div className="kpi-value-row">
-            <span className="kpi-value">{kpis.inefficientTrips || 0}</span>
+            <span className="kpi-value">{kpis.inefficientTrips ?? '—'}</span>
           </div>
           <span className={`kpi-delta ${kpis.inefficientTrips === 0 ? (isOptimized ? 'good' : 'neutral') : 'bad'}`}>
             {!isOptimized
@@ -310,44 +314,39 @@ export default function RoutesSubpanel({
                 <div className="detail-grid">
                   <div className="detail-item">Type<b>{selectedVehicle.type}</b></div>
                   <div className="detail-item">Fuel<b>{selectedVehicle.fuel}</b></div>
-                  <div className="detail-item">Capacity<b>{selectedVehicle.capacity} boxes</b></div>
-                  <div className="detail-item">Efficiency<b>{selectedVehicle.efficiency} km/L</b></div>
+                  <div className="detail-item">Capacity<b>{selectedVehicle.capacity} kg</b></div>
+                  <div className="detail-item">Efficiency<b>{selectedVehicle.efficiency != null ? `${selectedVehicle.efficiency} km/L` : '—'}</b></div>
                   <div className="detail-item">Status<b>{isVehicleAvailable(selectedVehicle) ? 'Available' : 'Maintenance'}</b></div>
                   <div className="detail-item">Assigned<b>{(assignment[selectedVehicle.id] || []).join(', ') || 'None'}</b></div>
                 </div>
 
                 {/* Prominent ML Fuel Prediction & Conformal Risk Box */}
-                {(assignment[selectedVehicle.id] || []).length > 0 && (
+                {selectedPrediction && (
                   <div style={{ marginTop: '12px', padding: '10px 12px', background: 'var(--bg-inset)', borderRadius: '4px', border: '1px solid var(--border-subtle)' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
                       <span style={{ fontSize: '10.5px', fontWeight: 700, letterSpacing: '0.5px', textTransform: 'uppercase', color: 'var(--text-tertiary)' }}>
-                        Model 1: Fuel Prediction &amp; Conformal Risk
-                      </span>
-                      <span className="risk-pill risk-moderate" style={{ fontSize: '9px', padding: '1px 6px' }}>
-                        λ = 0.50 RISK AVERSION
+                        Fuel Prediction &amp; Conformal Risk · {selectedRouteIdForVehicle}
                       </span>
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
                       <div>
                         <div style={{ fontSize: '10px', color: 'var(--text-tertiary)' }}>Expected Fuel</div>
                         <div className="mono" style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-primary)' }}>
-                          {((routes.find(r => r.id === (assignment[selectedVehicle.id] || [])[0])?.distanceKm || 25) / selectedVehicle.efficiency).toFixed(1)} L
+                          {fmtL(selectedPrediction.fuelL)}
                         </div>
                       </div>
                       <div>
                         <div style={{ fontSize: '10px', color: 'var(--text-tertiary)' }}>90% Interval</div>
                         <div className="mono text-blue" style={{ fontSize: '12px', fontWeight: 600 }}>
-                          {(((routes.find(r => r.id === (assignment[selectedVehicle.id] || [])[0])?.distanceKm || 25) / selectedVehicle.efficiency) * 0.85).toFixed(1)} – {(((routes.find(r => r.id === (assignment[selectedVehicle.id] || [])[0])?.distanceKm || 25) / selectedVehicle.efficiency) * 1.2).toFixed(1)} L
+                          {selectedPrediction.fuelLowerL != null && selectedPrediction.fuelUpperL != null
+                            ? `${selectedPrediction.fuelLowerL.toFixed(1)} – ${selectedPrediction.fuelUpperL.toFixed(1)} L`
+                            : '—'}
                         </div>
-                      </div>
-                      <div>
-                        <div style={{ fontSize: '10px', color: 'var(--text-tertiary)' }}>Risk Aversion λ</div>
-                        <div className="mono" style={{ fontSize: '12px', fontWeight: 600 }}>0.50</div>
                       </div>
                       <div>
                         <div style={{ fontSize: '10px', color: 'var(--text-tertiary)' }}>Risk-Adjusted</div>
                         <div className="mono text-amber" style={{ fontSize: '12px', fontWeight: 700 }}>
-                          {(((routes.find(r => r.id === (assignment[selectedVehicle.id] || [])[0])?.distanceKm || 25) / selectedVehicle.efficiency) * 1.1).toFixed(1)} L
+                          {fmtL(selectedPrediction.riskAdjustedFuelL)}
                         </div>
                       </div>
                     </div>
@@ -359,7 +358,7 @@ export default function RoutesSubpanel({
                 <span className="detail-title">{selectedRoute.id} · {selectedRoute.area}</span>
                 <div className="detail-grid">
                   <div className="detail-item">Distance<b>{selectedRoute.distanceKm} km</b></div>
-                  <div className="detail-item">Demand<b>{selectedRoute.demand} boxes</b></div>
+                  <div className="detail-item">Demand<b>{selectedRoute.demand} kg</b></div>
                   <div className="detail-item">Traffic<b>{selectedRoute.traffic}</b></div>
                   <div className="detail-item">Priority<b>{selectedRoute.priority}</b></div>
                 </div>
