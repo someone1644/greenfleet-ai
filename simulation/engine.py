@@ -4,7 +4,7 @@ Maintains deterministic fleet state, runs lifecycle transitions,
 and calculates dynamic benchmark KPIs.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 import logging
 from threading import Lock
 from typing import Dict, List, Optional
@@ -58,6 +58,10 @@ from .scenarios import generate_scenario
 logger = logging.getLogger(__name__)
 
 
+def _utcnow_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
 class SimulationEngine:
     """
     Central simulation state machine for GreenFlow AI.
@@ -68,7 +72,7 @@ class SimulationEngine:
         self._lock = Lock()
         self.scenario: ScenarioType = ScenarioType.NORMAL
         self.status: str = "initialized"
-        self.last_updated: str = datetime.utcnow().isoformat()
+        self.last_updated: str = _utcnow_iso()
         
         self.carbon_governor = CarbonBudgetGovernor(budget_kg=initial_budget_kg)
         self.fuel_pricing: FuelPricingConfig = DEFAULT_FUEL_PRICING.model_copy()
@@ -118,7 +122,7 @@ class SimulationEngine:
                 pass
             
             self.status = "ready (normal fleet)"
-            self.last_updated = datetime.utcnow().isoformat()
+            self.last_updated = _utcnow_iso()
             
             return self._build_state_response()
 
@@ -150,7 +154,7 @@ class SimulationEngine:
             self.benchmark = None
             
             self.status = f"scenario active: {scenario_type.value}"
-            self.last_updated = datetime.utcnow().isoformat()
+            self.last_updated = _utcnow_iso()
             
             return self._build_state_response()
 
@@ -167,7 +171,7 @@ class SimulationEngine:
                 projected_co2_kg=kpi.estimated_co2_kg,
                 baseline_co2_kg=base_kpi.estimated_co2_kg,
             )
-            self.last_updated = datetime.utcnow().isoformat()
+            self.last_updated = _utcnow_iso()
             return self._build_state_response()
 
     def run_optimization(
@@ -181,20 +185,18 @@ class SimulationEngine:
         then evaluates and caches the dynamic benchmark comparison and updated carbon budget.
         """
         with self._lock:
-            # 1. Fetch dynamic carbon penalty from governor if not explicitly overridden
-            gov_state = self.carbon_governor.get_state()
-            opt_config = config or OptimizationConfigModel()
-            if config is None or config.co2_weight == 1.0:
-                opt_config.co2_weight = gov_state.dynamic_co2_penalty
-            if gov_state.hard_cap_enabled:
-                opt_config.carbon_budget_kg = gov_state.budget_kg
-                opt_config.enforce_carbon_hard_cap = True
+            opt_config = self._resolve_opt_config(config)
 
             # Recompute predictions fresh (not the ones cached at reset/scenario
             # time) so newly-logged driving-behavior telemetry actually shows
             # up in this run's fuel/CO2 estimates before the optimizer sees them.
             self.predictions = predict_fuel_and_co2(
                 self.vehicles, self.routes, risk_aversion_lambda=opt_config.risk_aversion_lambda
+            )
+            # Re-derive the baseline from the *same* predictions so the
+            # baseline-vs-optimised comparison is like-for-like.
+            self.baseline_assignments = solve_baseline_heuristic(
+                self.vehicles, self.routes, self.predictions
             )
 
             # 2. Run optimization engine with dynamic carbon penalty
@@ -205,52 +207,11 @@ class SimulationEngine:
                 config=opt_config,
                 method=method,
             )
-            
             self.greenflow_assignments = opt_result["assignments"]
-            
-            # 3. Calculate dynamic KPI comparisons
-            baseline_kpi = self._calculate_kpis(self.baseline_assignments, "Baseline Heuristic")
-            greenflow_kpi = self._calculate_kpis(self.greenflow_assignments, "GreenFlow Quantum-Inspired")
-            
-            # 4. Update Carbon Budget Governor with post-optimization projected emissions
-            self.carbon_governor.update_from_simulation(
-                consumed_co2_kg=0.0,
-                projected_co2_kg=greenflow_kpi.estimated_co2_kg,
-                baseline_co2_kg=baseline_kpi.estimated_co2_kg,
-            )
-            
-            fuel_saved = round(max(0.0, baseline_kpi.total_fuel_l - greenflow_kpi.total_fuel_l), 1)
-            fuel_pct = round(
-                (fuel_saved / max(baseline_kpi.total_fuel_l, 0.001)) * 100.0, 1
-            )
-            
-            co2_saved = round(max(0.0, baseline_kpi.estimated_co2_kg - greenflow_kpi.estimated_co2_kg), 1)
-            co2_pct = round(
-                (co2_saved / max(baseline_kpi.estimated_co2_kg, 0.001)) * 100.0, 1
-            )
-            
-            cost_saved = round(max(0.0, baseline_kpi.total_operating_cost - greenflow_kpi.total_operating_cost), 2)
-            cost_pct = round(
-                (cost_saved / max(baseline_kpi.total_operating_cost, 0.001)) * 100.0, 1
-            )
-            
-            ineff_diff = max(
-                0, baseline_kpi.inefficient_assignments_count - greenflow_kpi.inefficient_assignments_count
-            )
-            
-            self.benchmark = BenchmarkComparison(
-                scenario=self.scenario,
-                timestamp=datetime.utcnow().isoformat(),
-                baseline=baseline_kpi,
-                greenflow=greenflow_kpi,
-                fuel_saved_l=fuel_saved,
-                fuel_saved_pct=fuel_pct,
-                co2_reduced_kg=co2_saved,
-                co2_reduced_pct=co2_pct,
-                cost_saved=cost_saved,
-                cost_saved_pct=cost_pct,
-                inefficient_assignments_reduced=ineff_diff,
-            )
+
+            # 3. Benchmark + governor update
+            self.benchmark = self._build_benchmark()
+            baseline_kpi, greenflow_kpi = self.benchmark.baseline, self.benchmark.greenflow
 
             # Record optimization run in the Carbon Credits Ledger
             try:
@@ -263,69 +224,85 @@ class SimulationEngine:
                     carbon_shadow_rate_per_tonne=self.carbon_pricing.internal_shadow_price_per_tonne,
                 )
             except Exception:
-                pass
+                logger.exception("Failed to record optimization run in the carbon ledger")
             
             self.status = f"optimized ({method})"
-            self.last_updated = datetime.utcnow().isoformat()
+            self.last_updated = _utcnow_iso()
             
             return self._build_state_response()
 
     def get_benchmark(self) -> BenchmarkComparison:
-        """Returns the latest benchmark or computes on the fly if needed."""
+        """Returns the latest benchmark, running the optimizer first if needed."""
         with self._lock:
-            if self.benchmark is not None:
-                return self.benchmark
-            
-            # If optimization hasn't been run yet, run it automatically to return valid benchmark
-            baseline_kpi = self._calculate_kpis(self.baseline_assignments, "Baseline Heuristic")
-            
-            # Run fast optimization for benchmark with dynamic carbon penalty
-            gov_state = self.carbon_governor.get_state()
-            config = OptimizationConfigModel(co2_weight=gov_state.dynamic_co2_penalty)
-            
+            return self._ensure_benchmark_locked()
+
+    def _resolve_opt_config(
+        self, config: Optional[OptimizationConfigModel] = None
+    ) -> OptimizationConfigModel:
+        """Builds the optimizer config: governor-driven CO2 weight unless the
+        caller set one explicitly, and the governor's hard cap when enabled."""
+        gov_state = self.carbon_governor.get_state()
+        opt_config = config.model_copy() if config is not None else OptimizationConfigModel()
+        explicit_fields = config.model_fields_set if config is not None else set()
+        if "co2_weight" not in explicit_fields:
+            opt_config.co2_weight = gov_state.dynamic_co2_penalty
+        if gov_state.hard_cap_enabled:
+            opt_config.carbon_budget_kg = gov_state.budget_kg
+            opt_config.enforce_carbon_hard_cap = True
+        return opt_config
+
+    def _build_benchmark(self) -> BenchmarkComparison:
+        """Computes baseline vs GreenFlow KPIs from the current assignments and
+        updates the carbon governor. Caller must hold self._lock."""
+        baseline_kpi = self._calculate_kpis(self.baseline_assignments, "Baseline Heuristic")
+        greenflow_kpi = self._calculate_kpis(self.greenflow_assignments, "GreenFlow Quantum-Inspired")
+
+        self.carbon_governor.update_from_simulation(
+            consumed_co2_kg=0.0,
+            projected_co2_kg=greenflow_kpi.estimated_co2_kg,
+            baseline_co2_kg=baseline_kpi.estimated_co2_kg,
+        )
+
+        def _delta(base: float, opt: float, ndigits: int):
+            # Signed: a negative value means the optimised plan is worse.
+            saved = round(base - opt, ndigits)
+            pct = round((saved / base) * 100.0, 1) if base > 0 else 0.0
+            return saved, pct
+
+        fuel_saved, fuel_pct = _delta(baseline_kpi.total_fuel_l, greenflow_kpi.total_fuel_l, 1)
+        co2_saved, co2_pct = _delta(baseline_kpi.estimated_co2_kg, greenflow_kpi.estimated_co2_kg, 1)
+        cost_saved, cost_pct = _delta(baseline_kpi.total_operating_cost, greenflow_kpi.total_operating_cost, 2)
+
+        return BenchmarkComparison(
+            scenario=self.scenario,
+            timestamp=_utcnow_iso(),
+            baseline=baseline_kpi,
+            greenflow=greenflow_kpi,
+            fuel_saved_l=fuel_saved,
+            fuel_saved_pct=fuel_pct,
+            co2_reduced_kg=co2_saved,
+            co2_reduced_pct=co2_pct,
+            cost_saved=cost_saved,
+            cost_saved_pct=cost_pct,
+            inefficient_assignments_reduced=max(
+                0, baseline_kpi.inefficient_assignments_count - greenflow_kpi.inefficient_assignments_count
+            ),
+        )
+
+    def _ensure_benchmark_locked(self) -> BenchmarkComparison:
+        """Lock-free body of get_benchmark(); caller must hold self._lock."""
+        if self.benchmark is not None:
+            return self.benchmark
+        if not self.greenflow_assignments:
             opt_result = run_greenflow_optimizer(
                 vehicles=self.vehicles,
                 routes=self.routes,
                 predictions=self.predictions,
-                config=config,
+                config=self._resolve_opt_config(),
             )
             self.greenflow_assignments = opt_result["assignments"]
-            greenflow_kpi = self._calculate_kpis(self.greenflow_assignments, "GreenFlow Quantum-Inspired")
-            
-            # Update carbon governor
-            self.carbon_governor.update_from_simulation(
-                consumed_co2_kg=0.0,
-                projected_co2_kg=greenflow_kpi.estimated_co2_kg,
-                baseline_co2_kg=baseline_kpi.estimated_co2_kg,
-            )
-            
-            fuel_saved = round(max(0.0, baseline_kpi.total_fuel_l - greenflow_kpi.total_fuel_l), 1)
-            fuel_pct = round((fuel_saved / max(baseline_kpi.total_fuel_l, 0.001)) * 100.0, 1)
-            
-            co2_saved = round(max(0.0, baseline_kpi.estimated_co2_kg - greenflow_kpi.estimated_co2_kg), 1)
-            co2_pct = round((co2_saved / max(baseline_kpi.estimated_co2_kg, 0.001)) * 100.0, 1)
-            
-            cost_saved = round(max(0.0, baseline_kpi.total_operating_cost - greenflow_kpi.total_operating_cost), 2)
-            cost_pct = round((cost_saved / max(baseline_kpi.total_operating_cost, 0.001)) * 100.0, 1)
-            
-            ineff_diff = max(
-                0, baseline_kpi.inefficient_assignments_count - greenflow_kpi.inefficient_assignments_count
-            )
-            
-            self.benchmark = BenchmarkComparison(
-                scenario=self.scenario,
-                timestamp=datetime.utcnow().isoformat(),
-                baseline=baseline_kpi,
-                greenflow=greenflow_kpi,
-                fuel_saved_l=fuel_saved,
-                fuel_saved_pct=fuel_pct,
-                co2_reduced_kg=co2_saved,
-                co2_reduced_pct=co2_pct,
-                cost_saved=cost_saved,
-                cost_saved_pct=cost_pct,
-                inefficient_assignments_reduced=ineff_diff,
-            )
-            return self.benchmark
+        self.benchmark = self._build_benchmark()
+        return self.benchmark
 
     def get_state(self) -> SimulationStateResponse:
         """Returns the current state response."""
@@ -489,9 +466,11 @@ class SimulationEngine:
         """Updates fuel pricing assumptions and triggers KPI recalculation."""
         with self._lock:
             self.fuel_pricing = pricing
-            if self.benchmark:
+            if self.benchmark is not None:
+                # Recompute with the new prices. Must not call get_benchmark()
+                # here: self._lock is not re-entrant and that would deadlock.
                 self.benchmark = None
-                self.get_benchmark()
+                self._ensure_benchmark_locked()
 
     def update_carbon_pricing(self, pricing: CarbonPricingConfig):
         """Updates internal carbon shadow pricing."""

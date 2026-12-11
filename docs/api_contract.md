@@ -158,7 +158,7 @@ Interactive OpenAPI Documentation: `http://localhost:8000/docs`
     "avg_efficiency_km_per_l": 2.2,
     "routes_completed": 5,
     "unassigned_count": 0,
-    "total_cost_usd": 223.08
+    "total_fuel_cost_inr": 223.08
   },
   "optimized": {
     "total_fuel_l": 92.4,
@@ -166,13 +166,13 @@ Interactive OpenAPI Documentation: `http://localhost:8000/docs`
     "avg_efficiency_km_per_l": 3.2,
     "routes_completed": 5,
     "unassigned_count": 0,
-    "total_cost_usd": 152.46
+    "total_fuel_cost_inr": 152.46
   },
   "deltas": {
     "co2_saved_kg": 132.5,
     "co2_reduction_pct": 36.9,
     "fuel_saved_l": 42.8,
-    "cost_saved_usd": 70.62
+    "fuel_cost_saved_inr": 70.62
   }
 }
 ```

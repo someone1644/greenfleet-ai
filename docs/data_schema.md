@@ -140,7 +140,7 @@ Output of the Optimization Engine (Person 3).
     "avg_efficiency_km_per_l": 2.1,
     "routes_completed": 5,
     "unassigned_count": 0,
-    "total_cost_usd": 235.12
+    "total_fuel_cost_inr": 235.12
   },
   "optimized": {
     "total_fuel_l": 98.2,
@@ -148,13 +148,13 @@ Output of the Optimization Engine (Person 3).
     "avg_efficiency_km_per_l": 3.05,
     "routes_completed": 5,
     "unassigned_count": 0,
-    "total_cost_usd": 162.03
+    "total_fuel_cost_inr": 162.03
   },
   "deltas": {
     "co2_saved_kg": 135.5,
     "co2_reduction_pct": 35.8,
     "fuel_saved_l": 44.3,
-    "cost_saved_usd": 73.09
+    "fuel_cost_saved_inr": 73.09
   }
 }
 ```
