@@ -307,6 +307,7 @@ export async function recordOptimizationRun(payload) {
 
 
 export default {
+  BASE_URL,
   getSimulationState,
   resetSimulation,
   simulatePeak,

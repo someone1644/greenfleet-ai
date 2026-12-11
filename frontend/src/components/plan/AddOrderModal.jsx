@@ -6,7 +6,7 @@ export default function AddOrderModal({ isOpen, onClose, onSaveOrder, availableR
   const [boxes, setBoxes] = useState(3)
   const [duration, setDuration] = useState(8)
   const [priority, setPriority] = useState('Standard')
-  const [route, setRoute] = useState('R01')
+  const [route, setRoute] = useState(availableRoutes[0]?.id || '')
 
   if (!isOpen) return null
 

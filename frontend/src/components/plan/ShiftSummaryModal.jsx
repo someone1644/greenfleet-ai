@@ -18,12 +18,18 @@ export default function ShiftSummaryModal({
   if (!isOpen) return null
 
   const assignedVehiclesCount = Object.keys(assignment).filter((vid) => (assignment[vid] || []).length > 0).length
-  const totalVehicles = vehicles.length || 5
-  const fuelSaved = isOptimized ? 2.5 : 0.0
-  const co2Avoided = isOptimized ? 21.6 : 0.0
-  const directCostSaved = isOptimized ? 394.50 : 0.0
-  const shadowValue = isOptimized ? 54.00 : 0.0
+  const totalVehicles = vehicles.length || 1
+  // All figures come from the backend: KPIs from the assignment predictions,
+  // money and carbon value from /api/simulate/economics.
+  const fuelSaved = isOptimized ? (baselineKpis.fuelL || 0) - (kpis.fuelL || 0) : 0
+  const co2Avoided = isOptimized ? (economics?.co2_avoided_kg ?? (baselineKpis.co2Kg || 0) - (kpis.co2Kg || 0)) : 0
+  const directCostSaved = isOptimized ? (economics?.direct_fuel_cost_saved ?? 0) : 0
+  const shadowValue = isOptimized ? (economics?.avoided_carbon_shadow_value ?? 0) : 0
+  const shadowPricePerTonne = economics?.internal_shadow_price_per_tonne ?? 2500
   const combinedImpact = directCostSaved + shadowValue
+  const coveredRouteIds = new Set(Object.values(assignment).flat())
+  const unassignedRoutes = routes.filter((r) => !coveredRouteIds.has(r.id)).length
+  const complianceText = unassignedRoutes === 0 ? 'All routes covered' : `${unassignedRoutes} route(s) unassigned`
 
   const reportPayload = {
     report_title: 'GreenFleet AI — Shift Dispatch & Sustainability Report',
@@ -46,8 +52,8 @@ export default function ShiftSummaryModal({
       methodology_status: 'Quantification only',
       disclaimer: 'Potential credit-equivalent values represent quantified emission reductions only. They are not verified or issued carbon credits.',
     },
-    compliance: '100% hard constraints satisfied (capacity, route coverage, vehicle availability).',
-    disclaimer: 'Authoritative Quantum-Inspired Optimization benchmark results',
+    compliance: complianceText,
+    disclaimer: 'Figures are model predictions on synthetic data, not measured fuel use.',
   }
 
   const handleCopy = () => {
@@ -96,7 +102,7 @@ export default function ShiftSummaryModal({
             </div>
             <div style={{ background: 'var(--bg-inset)', padding: '10px', borderRadius: '4px', border: '1px solid var(--line-soft)' }}>
               <span style={{ fontSize: '10.5px', color: 'var(--text-tertiary)' }}>Constraint Compliance</span>
-              <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--accent-green)', marginTop: '2px' }}>100% Feasible</div>
+              <div style={{ fontSize: '13px', fontWeight: 700, color: unassignedRoutes === 0 ? 'var(--accent-green)' : 'var(--accent-amber)', marginTop: '2px' }}>{complianceText}</div>
             </div>
           </div>
 
@@ -117,18 +123,18 @@ export default function ShiftSummaryModal({
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <span>Direct Fuel Spend Saved (₹)</span>
-                <b style={{ color: 'var(--text-primary)', fontFamily: 'var(--font-mono)' }}>₹{directCostSaved.toLocaleString()}</b>
+                <b style={{ color: 'var(--text-primary)', fontFamily: 'var(--font-mono)' }}>₹{directCostSaved.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</b>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span>Avoided Carbon Shadow Value (@ ₹2,500/t)</span>
-                <b style={{ color: 'var(--accent-green)', fontFamily: 'var(--font-mono)' }}>₹{shadowValue.toLocaleString()}</b>
+                <span>Avoided Carbon Shadow Value (@ ₹{shadowPricePerTonne.toLocaleString('en-IN')}/t)</span>
+                <b style={{ color: 'var(--accent-green)', fontFamily: 'var(--font-mono)' }}>₹{shadowValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</b>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid var(--line-soft)', paddingTop: '8px', fontSize: '13px', fontWeight: 700 }}>
                 <span>Combined Economic + Carbon Value</span>
-                <span style={{ color: 'var(--geotab-blue)', fontFamily: 'var(--font-mono)' }}>₹{combinedImpact.toLocaleString()}</span>
+                <span style={{ color: 'var(--geotab-blue)', fontFamily: 'var(--font-mono)' }}>₹{combinedImpact.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</span>
               </div>
               <div style={{ fontSize: '11px', color: 'var(--text-tertiary)', textAlign: 'right' }}>
-                (Direct spend saved ₹{directCostSaved.toLocaleString()} + carbon shadow value ₹{shadowValue.toLocaleString()})
+                (Direct spend saved ₹{directCostSaved.toLocaleString('en-IN', { maximumFractionDigits: 0 })} + carbon shadow value ₹{shadowValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })})
               </div>
             </div>
           </div>
@@ -172,7 +178,7 @@ export default function ShiftSummaryModal({
 
           <div style={{ fontSize: '11px', color: 'var(--text-tertiary)', fontStyle: 'italic', display: 'flex', flexDirection: 'column', gap: '2px' }}>
             <span>* Direct fuel spend saved reflects actual fleet fuel-mix reallocation (Diesel, Petrol, CNG, EV) across optimized assignments.</span>
-            <span>* Carbon shadow value calculated using the configured carbon valuation rate of ₹2,500 / tonne CO₂ (₹2.50 / kg).</span>
+            <span>* Carbon shadow value calculated using the configured carbon valuation rate of ₹{shadowPricePerTonne.toLocaleString('en-IN')} / tonne CO₂.</span>
             <span>* Potential credit-equivalent values represent quantified emission reductions only. They are not verified or issued carbon credits.</span>
           </div>
         </div>
