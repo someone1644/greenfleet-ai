@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from . import behavior_registry
 from .config import settings
-from .optimizer import optimize_routes
+from .optimizer import optimize_routes_detailed
 from .vehicle_profiles import get_vehicle_profile
 from .quantum_optimizer import (
     OptimizationConfig as CoreOptConfig,
@@ -255,13 +255,15 @@ def run_greenflow_optimizer(
         )
     
     t0 = time.perf_counter()
-    raw_assignments = optimize_routes(
+    detailed = optimize_routes_detailed(
         vehicles=core_vehicles,
         routes=core_routes,
         predictions=core_predictions,
         config=core_config,
         method=method,
     )
+    raw_assignments = detailed["assignments"]
+    verification = detailed["verification"]
     runtime = time.perf_counter() - t0
     
     # Map predictions and vehicle details to calculate full assignment metadata
@@ -316,19 +318,45 @@ def run_greenflow_optimizer(
         )
 
     
+    # Routes the optimizer could not serve are listed explicitly, the same way
+    # the baseline heuristic reports them.
+    for r_id in verification["details"]["unassigned_routes"]:
+        assignment_models.append(
+            AssignmentModel(
+                vehicle_id="UNASSIGNED",
+                route_id=r_id,
+                predicted_fuel_l=None,
+                estimated_co2_kg=None,
+                operating_cost=None,
+                status="unassigned",
+            )
+        )
+
+    hard_violations = []
+    details = verification["details"]
+    for key in ("vehicles_double_booked", "unavailable_vehicles_used", "capacity_violations"):
+        if details[key]:
+            hard_violations.append({key: details[key]})
+    if not verification["within_carbon_budget"]:
+        hard_violations.append({"carbon_budget_exceeded_kg": details["total_co2_kg"]})
+
+    assigned_count = sum(1 for a in assignment_models if a.status == "assigned")
     avail_count = sum(1 for v in vehicles if v.available)
-    utilisation = (len(assignment_models) / max(avail_count, 1)) * 100.0 if avail_count > 0 else 0.0
+    utilisation = (assigned_count / avail_count) * 100.0 if avail_count > 0 else 0.0
     
     return {
         "success": True,
-        "method": method,
+        "method": detailed["method"],
+        "requested_method": method,
         "assignments": assignment_models,
         "total_predicted_fuel_l": round(total_fuel, 1),
         "total_estimated_co2_kg": round(total_co2, 1),
         "total_operating_cost": round(total_cost, 2),
         "fleet_utilisation_pct": round(utilisation, 1),
-        "feasible": True,
+        "feasible": bool(verification["is_valid"]),
+        "all_routes_assigned": bool(verification["every_route_assigned"]),
+        "unassigned_routes": details["unassigned_routes"],
         "runtime_seconds": round(runtime, 4),
-        "constraint_violations": [],
+        "constraint_violations": hard_violations,
         "error": None,
     }

@@ -70,6 +70,7 @@ function mapAssignments(list = []) {
   const map = {}
   const details = {}
   list.forEach((a) => {
+    if (a.status !== 'assigned') return
     if (!map[a.vehicle_id]) map[a.vehicle_id] = []
     map[a.vehicle_id].push(a.route_id)
     details[`${a.vehicle_id}:${a.route_id}`] = {
@@ -163,7 +164,7 @@ export default function App() {
   const vehicles = useMemo(() => (simState?.vehicles || []).map(mapVehicle), [simState])
   const currentRoutes = useMemo(() => (simState?.routes || []).map(mapRoute), [simState])
   const scenario = mapScenario(simState?.scenario)
-  const isOptimized = (simState?.greenflow_assignments || []).length > 0
+  const isOptimized = simState?.benchmark != null && (simState?.greenflow_assignments || []).length > 0
   const benchmark = simState?.benchmark || null
 
   const baseline = useMemo(() => mapAssignments(simState?.baseline_assignments || []), [simState])
