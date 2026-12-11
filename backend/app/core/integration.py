@@ -35,7 +35,7 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 try:
-    from ml_engine.predict import estimate_co2, predict_trip, build_fuel_cost_matrix
+    from ml_engine.predict import estimate_co2, predict_trip, predict_trips_batch, build_fuel_cost_matrix
     ML_AVAILABLE = True
 except Exception as e:
     logger.warning(f"ml_engine import failed: {e}. Using physics-grounded fallback.")
@@ -112,7 +112,25 @@ def predict_fuel_and_co2(
     Uses trained LightGBM ML model if available; otherwise uses physics fallback.
     """
     predictions: List[PredictionModel] = []
-    
+
+    # Run the ML model once over every eligible pair instead of once per pair.
+    ml_results: Dict[tuple, Dict[str, Any]] = {}
+    if ML_AVAILABLE:
+        ml_pairs = [
+            (v, r) for v in vehicles if v.vehicle_type in _ML_KNOWN_VEHICLE_TYPES for r in routes
+        ]
+        if ml_pairs:
+            try:
+                batch = predict_trips_batch(
+                    [(v.model_dump(), r.model_dump()) for v, r in ml_pairs],
+                    risk_aversion_lambda=risk_aversion_lambda,
+                )
+                ml_results = {
+                    (v.vehicle_id, r.route_id): res for (v, r), res in zip(ml_pairs, batch)
+                }
+            except Exception as ex:
+                logger.debug(f"Batch ML inference failed, falling back per pair: {ex}")
+
     for v in vehicles:
         # Persisted driving-behavior score inflates fuel/CO2 proportionally
         # for a badly-driven vehicle — applied uniformly regardless of
@@ -123,9 +141,11 @@ def predict_fuel_and_co2(
         behavior_multiplier = behavior_registry.get_behavior_multiplier(v.vehicle_id)
 
         for r in routes:
-            trip_data: Optional[Dict[str, Any]] = None
+            trip_data: Optional[Dict[str, Any]] = ml_results.get((v.vehicle_id, r.route_id))
+            if trip_data is not None:
+                trip_data = dict(trip_data)
 
-            if ML_AVAILABLE and v.vehicle_type in _ML_KNOWN_VEHICLE_TYPES:
+            if trip_data is None and ML_AVAILABLE and v.vehicle_type in _ML_KNOWN_VEHICLE_TYPES:
                 try:
                     v_dict = v.model_dump()
                     r_dict = r.model_dump()

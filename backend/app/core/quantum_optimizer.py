@@ -340,28 +340,71 @@ class QuantumInspiredOptimizer:
 
     # ---- Simulated Annealing (quantum-inspired) ----------------------
 
-    def _random_valid_start(self) -> np.ndarray:
-        """Each route gets an available vehicle with sufficient capacity if possible."""
-        matrix = np.zeros((self.n, self.m))
-        used = set()
-        for j, r in enumerate(self.routes):
-            valid_avail = [
-                i for i in self._available_idx
-                if i not in used and self.vehicles[i].max_payload_kg >= r.required_payload_kg
-            ]
-            if not valid_avail:
-                valid_avail = [
-                    i for i in self._available_idx
-                    if self.vehicles[i].max_payload_kg >= r.required_payload_kg
-                ]
-            if not valid_avail:
-                valid_avail = self._available_idx
-            i = self._rng.choice(valid_avail)
-            matrix[i, j] = 1
-            used.add(i)
-        return matrix
+    # The annealing loop works on a route -> vehicle list (-1 = unassigned)
+    # and scores it in plain Python. Doing the same with NumPy on a small
+    # matrix spent most of its time in per-call overhead. The final state is
+    # converted back to a matrix and scored with `_evaluate`, so reported
+    # figures use exactly the same definition as the other solvers.
 
-    def _neighbor(self, matrix: np.ndarray) -> np.ndarray:
+    def _sa_tables(self):
+        cfg = self.config
+        cost = self.cost_matrix.tolist()
+        co2 = self.co2_matrix.tolist()
+        cap_pen = [
+            [
+                (cfg.constraint_penalty + cfg.capacity_shortfall_penalty * sf) if sf > 0 else 0.0
+                for sf in row
+            ]
+            for row in self._capacity_shortfall.tolist()
+        ]
+        cap_hit = self._capacity_violation.tolist()
+        unavailable = self._unavailable.tolist()
+        return cost, co2, cap_pen, cap_hit, unavailable
+
+    def _sa_score(self, assign, tables) -> float:
+        cost, co2, cap_pen, cap_hit, unavailable = tables
+        cfg = self.config
+        cp = cfg.constraint_penalty
+        n = self.n
+        loads = [0] * n
+        total = 0.0
+        total_co2 = 0.0
+        for j, i in enumerate(assign):
+            if i < 0:
+                total += cp  # route not covered
+                continue
+            loads[i] += 1
+            total += cost[i][j] + cap_pen[i][j]
+            total_co2 += co2[i][j]
+        assigned = sum(loads)
+        if assigned:
+            mean = assigned / n
+            var = sum((l - mean) ** 2 for l in loads) / n
+            total += var * cfg.imbalance_weight
+        for i, l in enumerate(loads):
+            if l > 1:
+                total += cp * (l - 1)
+            if l and unavailable[i]:
+                total += cp * l
+        if cfg.enforce_carbon_hard_cap and cfg.carbon_budget_kg is not None and total_co2 > cfg.carbon_budget_kg:
+            total += cp * (total_co2 - cfg.carbon_budget_kg)
+        return total
+
+    def _sa_start(self, tables):
+        cap_hit = tables[3]
+        assign = [-1] * self.m
+        used = set()
+        for j in range(self.m):
+            fits = [i for i in self._available_idx if not cap_hit[i][j]]
+            cand = [i for i in fits if i not in used] or fits or self._available_idx
+            if not cand:
+                continue
+            i = self._rng.choice(cand)
+            assign[j] = i
+            used.add(i)
+        return assign
+
+    def _sa_neighbor(self, assign, tables):
         """Move: swap two route assignments, reassign one route to an available
         vehicle, or drop/add a route's assignment entirely.
 
@@ -372,55 +415,43 @@ class QuantumInspiredOptimizer:
         how many iterations run (a structural search-space gap, not a tuning
         one). They're always available, not just when a cap is configured,
         since "leave a route unassigned" is already a legal, scored state."""
-        new_matrix = matrix.copy()
-        used_mask = new_matrix.sum(axis=1) > 0
-        unused_avail = [i for i in self._available_idx if not used_mask[i]]
-        route_cov = new_matrix.sum(axis=0) > 0
-        assigned_routes = np.flatnonzero(route_cov).tolist()
-        unassigned_routes = np.flatnonzero(~route_cov).tolist()
+        cap_hit = tables[3]
+        rng = self._rng
+        new = list(assign)
+        used = set(i for i in new if i >= 0)
+        unused_avail = [i for i in self._available_idx if i not in used]
+        assigned_routes = [j for j, i in enumerate(new) if i >= 0]
+        unassigned_routes = [j for j, i in enumerate(new) if i < 0]
 
-        roll = self._rng.random()
-
+        roll = rng.random()
         if roll < 0.15 and assigned_routes:
-            # Drop move: unassign one currently-covered route.
-            j = self._rng.choice(assigned_routes)
-            new_matrix[:, j] = 0
+            new[rng.choice(assigned_routes)] = -1
         elif roll < 0.30 and unassigned_routes and (unused_avail or self._available_idx):
-            # Add move: assign a currently-unassigned route to an available vehicle.
-            j = self._rng.choice(unassigned_routes)
-            r = self.routes[j]
-            cand = [i for i in unused_avail if self.vehicles[i].max_payload_kg >= r.required_payload_kg]
-            if not cand:
-                cand = unused_avail if unused_avail else self._available_idx
-            i = self._rng.choice(cand)
-            new_matrix[i, j] = 1
+            j = rng.choice(unassigned_routes)
+            cand = [i for i in unused_avail if not cap_hit[i][j]] or unused_avail or self._available_idx
+            new[j] = rng.choice(cand)
         elif self.m >= 2 and len(assigned_routes) >= 2 and (not unused_avail or roll < 0.65):
-            # Swap move between two currently-assigned routes.
-            j1, j2 = self._rng.sample(assigned_routes, 2)
-            i1 = int(np.argmax(new_matrix[:, j1]))
-            i2 = int(np.argmax(new_matrix[:, j2]))
-            new_matrix[i1, j1] = 0
-            new_matrix[i2, j2] = 0
-            new_matrix[i2, j1] = 1
-            new_matrix[i1, j2] = 1
+            j1, j2 = rng.sample(assigned_routes, 2)
+            new[j1], new[j2] = new[j2], new[j1]
         elif assigned_routes:
-            # Reassign move: move one currently-assigned route to a different vehicle.
-            j = self._rng.choice(assigned_routes)
-            r = self.routes[j]
-            cand = [i for i in unused_avail if self.vehicles[i].max_payload_kg >= r.required_payload_kg]
-            if not cand:
-                cand = unused_avail if unused_avail else self._available_idx
-            new_matrix[:, j] = 0
-            i = self._rng.choice(cand)
-            new_matrix[i, j] = 1
-        # else: no legal move found (e.g. no routes assigned at all) — return unchanged.
-        return new_matrix
+            j = rng.choice(assigned_routes)
+            cand = [i for i in unused_avail if not cap_hit[i][j]] or unused_avail or self._available_idx
+            new[j] = rng.choice(cand)
+        return new
+
+    def _assign_to_matrix(self, assign) -> np.ndarray:
+        matrix = np.zeros((self.n, self.m))
+        for j, i in enumerate(assign):
+            if i >= 0:
+                matrix[i, j] = 1
+        return matrix
 
     def solve_simulated_annealing(self) -> AssignmentResult:
         start = time.time()
-        current = self._random_valid_start()
-        current_eval = self._evaluate(current)
-        best, best_eval = current.copy(), current_eval
+        tables = self._sa_tables()
+        current = self._sa_start(tables)
+        current_score = self._sa_score(current, tables)
+        best, best_score = current, current_score
 
         temp = self.config.initial_temp
         # Previously temperature hit min_temp after ~2,760 steps at the default
@@ -432,20 +463,20 @@ class QuantumInspiredOptimizer:
         cooling_rate = max(self.config.cooling_rate, schedule_rate)
         iteration = 0
         while temp > self.config.min_temp and iteration < self.config.max_iterations:
-            candidate = self._neighbor(current)
-            candidate_eval = self._evaluate(candidate)
-            delta = candidate_eval["total"] - current_eval["total"]
-
+            candidate = self._sa_neighbor(current, tables)
+            candidate_score = self._sa_score(candidate, tables)
+            delta = candidate_score - current_score
             if delta < 0 or self._rng.random() < math.exp(-delta / temp):
-                current, current_eval = candidate, candidate_eval
-                if current_eval["total"] < best_eval["total"]:
-                    best, best_eval = current.copy(), current_eval
-
+                current, current_score = candidate, candidate_score
+                if current_score < best_score:
+                    best, best_score = current, current_score
             temp *= cooling_rate
             iteration += 1
 
+        best_matrix = self._assign_to_matrix(best)
+        best_eval = self._evaluate(best_matrix)
         return AssignmentResult(
-            assignment_matrix=best,
+            assignment_matrix=best_matrix,
             total_cost=best_eval["total"],
             base_cost=best_eval["base"],
             imbalance_penalty=best_eval["imbalance"],

@@ -144,3 +144,42 @@ def test_integration_reports_real_feasibility_and_unassigned_rows():
     assert out["all_routes_assigned"] is False
     assert out["feasible"] is True
     assert out["unassigned_routes"]
+
+
+def test_fast_annealing_score_matches_matrix_evaluator():
+    vehicles = [
+        Vehicle(f"V{i}", "Van", "Diesel", 1, 50.0, [50.0, 200.0, 1000.0][i % 3], available=(i != 2))
+        for i in range(6)
+    ]
+    routes = [Route(f"R{j}", "a", "b", 10.0, 100.0) for j in range(5)]
+    preds = [Prediction(v.vehicle_id, r.route_id, 5.0 + i, 13.0 + i) for i, v in enumerate(vehicles) for r in routes]
+    cfg = OptimizationConfig(carbon_budget_kg=40.0, enforce_carbon_hard_cap=True)
+    opt = QuantumInspiredOptimizer(vehicles, routes, preds, cfg)
+    tables = opt._sa_tables()
+    rng = random.Random(0)
+    for _ in range(500):
+        assign = [rng.choice(range(-1, 6)) for _ in range(5)]
+        fast = opt._sa_score(assign, tables)
+        slow = opt._evaluate(opt._assign_to_matrix(assign))["total"]
+        assert fast == pytest.approx(slow)
+
+
+def test_batch_ml_predictions_match_per_pair_predictions():
+    import backend.app.core.integration as integration
+    from backend.app.core import vehicle_registry
+    from backend.app.models.simulation import ScenarioType
+    from simulation.scenarios import generate_scenario
+
+    if not integration.ML_AVAILABLE:
+        pytest.skip("ml_engine not importable")
+    vehicles = vehicle_registry.list_vehicles()
+    _, routes = generate_scenario(ScenarioType.NORMAL)
+    batched = integration.predict_fuel_and_co2(vehicles, routes)
+
+    original = integration.predict_trips_batch
+    integration.predict_trips_batch = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("disabled"))
+    try:
+        per_pair = integration.predict_fuel_and_co2(vehicles, routes)
+    finally:
+        integration.predict_trips_batch = original
+    assert [p.model_dump() for p in batched] == [p.model_dump() for p in per_pair]
